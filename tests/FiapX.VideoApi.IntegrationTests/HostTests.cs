@@ -3,6 +3,7 @@ using System.Text.Json;
 using FiapX.VideoApi.Domain.Videos;
 using FiapX.VideoApi.IntegrationTests.Infrastructure;
 using FiapX.VideoApi.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -34,6 +35,24 @@ public sealed class HostTests(PlatformFixture fixture)
         body.RootElement.GetProperty("status").GetString().ShouldBe("Healthy");
         body.RootElement.GetProperty("checks").GetProperty("postgres").GetString().ShouldBe("Healthy");
         body.RootElement.GetProperty("checks").GetProperty("rabbitmq").GetString().ShouldBe("Healthy");
+    }
+
+    [Fact]
+    public async Task Readiness_stays_200_and_reports_degraded_when_the_broker_is_down()
+    {
+        await using var factory = fixture.Factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("RabbitMq:Uri", "amqp://guest:guest@127.0.0.1:1/");
+            builder.UseSetting("Outbox:Enabled", "false");
+        });
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync(new Uri("/health/ready", UriKind.Relative), TestContext.Current.CancellationToken);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        body.RootElement.GetProperty("status").GetString().ShouldBe("Degraded");
+        body.RootElement.GetProperty("checks").GetProperty("rabbitmq").GetString().ShouldBe("Degraded");
     }
 
     [Fact]

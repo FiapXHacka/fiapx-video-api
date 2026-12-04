@@ -55,6 +55,18 @@ public sealed class MessageDispatcherTests
         _scopeFactory.DidNotReceive().CreateScope();
     }
 
+    [Fact]
+    public async Task Types_bound_to_the_queue_without_a_consumer_are_rejected_instead_of_lost()
+    {
+        const string body = """{"specversion":"1.0","id":"0193a1b2-0000-7000-8000-00000000abcd","source":"x","type":"video.processing-failed","time":"2026-11-23T18:00:00Z","data":{}}""";
+
+        var outcome = await CreateDispatcher(EventTypes.VideoProcessed)
+            .DispatchAsync(Encoding.UTF8.GetBytes(body), TestContext.Current.CancellationToken);
+
+        outcome.ShouldBe(DispatchOutcome.Rejected);
+        _scopeFactory.DidNotReceive().CreateScope();
+    }
+
     [Theory]
     [InlineData("\"not an object\"")]
     [InlineData("""{"videoId":"not-a-guid"}""")]

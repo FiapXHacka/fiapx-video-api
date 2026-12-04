@@ -73,16 +73,16 @@ public sealed class MessagingTests(PlatformFixture fixture)
         // Other tests (the poison one) may already have dead-lettered messages: compare with the baseline.
         var deadLettersBefore = await QueueDepthAsync(RabbitMqTopology.StatusDeadLetterQueue);
 
-        var started = JsonSerializer.SerializeToUtf8Bytes(new
+        var unknown = JsonSerializer.SerializeToUtf8Bytes(new
         {
             specversion = "1.0",
             id = Guid.CreateVersion7(),
             source = "fiapx/video-processor",
-            type = EventTypes.VideoProcessingStarted,
+            type = "video.unknown",
             time = DateTimeOffset.UtcNow,
-            data = new { videoId = Guid.CreateVersion7(), userId = Guid.CreateVersion7(), attempt = 1, startedAt = DateTimeOffset.UtcNow },
+            data = new { videoId = Guid.CreateVersion7() },
         });
-        await PublishAsync(EventTypes.VideoProcessingStarted, started);
+        await PublishAsync(EventTypes.VideoProcessed, unknown);
         await PublishAsync(EventTypes.VideoProcessed, Encoding.UTF8.GetBytes("{ not json"));
 
         await Eventually.ReturnsAsync(() => QueueDepthAsync(RabbitMqTopology.StatusQueue), depth => depth == 0);

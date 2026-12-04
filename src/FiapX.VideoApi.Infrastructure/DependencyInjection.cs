@@ -4,6 +4,7 @@ using FiapX.VideoApi.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 
 namespace FiapX.VideoApi.Infrastructure;
@@ -47,7 +48,9 @@ public static class DependencyInjection
 
         services.AddHealthChecks()
             .AddDbContextCheck<VideoDbContext>("postgres", tags: [ReadyTag])
-            .AddCheck<RabbitMqHealthCheck>("rabbitmq", tags: [ReadyTag]);
+            // Degraded answers 200: a broker outage must not take every pod out of the load balancer, because the
+            // service keeps working without it (system design 2.7). The timeout keeps the probe fast meanwhile.
+            .AddCheck<RabbitMqHealthCheck>("rabbitmq", HealthStatus.Degraded, [ReadyTag], TimeSpan.FromSeconds(2));
 
         return services;
     }

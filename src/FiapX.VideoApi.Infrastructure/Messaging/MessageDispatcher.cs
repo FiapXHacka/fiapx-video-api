@@ -16,10 +16,10 @@ internal enum DispatchOutcome
     /// <summary>Already in the inbox for this consumer. Ack.</summary>
     Duplicate,
 
-    /// <summary>Type not handled here, or envelope without id/type (tolerant reader). Ack.</summary>
+    /// <summary>Type this service does not subscribe to, or envelope without id/type (tolerant reader). Ack.</summary>
     Ignored,
 
-    /// <summary>Known type with invalid data: permanent. Reject without requeue (DLQ).</summary>
+    /// <summary>Known type with invalid data, or subscribed type with no consumer: permanent. Reject without requeue (DLQ).</summary>
     Rejected,
 }
 
@@ -72,6 +72,13 @@ internal sealed partial class MessageDispatcher
 
         if (!_registrations.TryGetValue(envelope.Type, out var registration))
         {
+            // Subscribed but not implemented yet: keep the event in the DLQ instead of losing it with an ack.
+            if (RabbitMqTopology.StatusBindings.Contains(envelope.Type))
+            {
+                LogNoConsumerForBoundType(envelope.Id, envelope.Type);
+                return DispatchOutcome.Rejected;
+            }
+
             LogUnknownType(envelope.Type, envelope.Id);
             return DispatchOutcome.Ignored;
         }
@@ -119,6 +126,9 @@ internal sealed partial class MessageDispatcher
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Acking message {MessageId} with type {Type}, not handled by this service")]
     private partial void LogUnknownType(string type, Guid messageId);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Rejecting message {MessageId} to the DLQ: type {Type} is bound to the queue but has no consumer")]
+    private partial void LogNoConsumerForBoundType(Guid messageId, string type);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Rejecting message {MessageId} ({Type}) to the DLQ: invalid data")]
     private partial void LogInvalidData(Exception exception, Guid messageId, string type);

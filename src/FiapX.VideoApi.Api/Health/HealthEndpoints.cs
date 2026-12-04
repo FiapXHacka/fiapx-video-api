@@ -9,7 +9,7 @@ internal static class HealthEndpoints
 {
     /// <summary>
     /// <c>/health/live</c>: the process is up (no dependency checks, so a broker outage never restarts pods).
-    /// <c>/health/ready</c>: Postgres and RabbitMQ are reachable (pod receives traffic).
+    /// <c>/health/ready</c>: Postgres is reachable (pod receives traffic). RabbitMQ down is only Degraded, still 200.
     /// </summary>
     public static IEndpointRouteBuilder MapVideoApiHealthChecks(this IEndpointRouteBuilder endpoints)
     {

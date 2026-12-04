@@ -14,10 +14,10 @@ namespace FiapX.VideoApi.Infrastructure.Messaging;
 /// <item>known type with invalid data → <c>BasicReject(requeue: false)</c> → DLQ;</item>
 /// <item>consumer throws → in-process retries with exponential backoff and jitter, each in a fresh scope and
 /// transaction, then <c>BasicReject(requeue: false)</c> → DLQ;</item>
-/// <item>shutdown while handling → <c>BasicNack(requeue: true)</c>, which does not count as a delivery failure.</item>
+/// <item>shutdown while handling → <c>BasicNack(requeue: true)</c>, which uses up one delivery of <c>x-delivery-limit</c>.</item>
 /// </list>
-/// <c>BasicNack(requeue: true)</c> is never used for failures: RabbitMQ 4 does not count it towards the quorum
-/// delivery limit, so the message would loop forever. A process crash is covered by <c>x-delivery-limit</c>.
+/// <c>BasicNack(requeue: true)</c> is never used for failures: the broker redelivers immediately, with no
+/// backoff (ADR-0007). A process crash is covered by <c>x-delivery-limit</c>.
 /// </summary>
 internal sealed partial class RabbitMqConsumer(
     IRabbitMqConnection connection,
@@ -121,7 +121,7 @@ internal sealed partial class RabbitMqConsumer(
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
-                // Not a failure: give the message back without counting a delivery.
+                // Not a failure: give the message back right away instead of waiting for the connection to drop.
                 await SettleAsync(channel, () => channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: true, CancellationToken.None));
                 return;
             }

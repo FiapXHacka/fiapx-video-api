@@ -38,7 +38,11 @@ internal sealed partial class OutboxProcessor(
                 message.MarkPublished(timeProvider.GetUtcNow());
                 published++;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                break; // shutting down: record what was already confirmed, the rest stays pending
+            }
+            catch (Exception ex)
             {
                 message.RegisterFailedAttempt();
                 LogPublishFailed(ex, message.Id, message.Type, message.Attempts);
@@ -47,8 +51,9 @@ internal sealed partial class OutboxProcessor(
             }
         }
 
-        await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        // Not cancellable: these messages are already in the broker, losing the marks would publish them again.
+        await db.SaveChangesAsync(CancellationToken.None);
+        await transaction.CommitAsync(CancellationToken.None);
         return new OutboxBatchResult(published, failed, batch.Count == batchSize);
     }
 

@@ -2,6 +2,7 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 
 namespace FiapX.VideoApi.Infrastructure.Messaging;
 
+/// <summary>Reports the broker with the registered failure status (Degraded): the outbox still accepts writes without it.</summary>
 internal sealed class RabbitMqHealthCheck(IRabbitMqConnection connection) : IHealthCheck
 {
     public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
@@ -11,11 +12,11 @@ internal sealed class RabbitMqHealthCheck(IRabbitMqConnection connection) : IHea
             var conn = await connection.GetAsync(cancellationToken);
             return conn.IsOpen
                 ? HealthCheckResult.Healthy()
-                : HealthCheckResult.Unhealthy("connection is closed");
+                : new HealthCheckResult(context.Registration.FailureStatus, "connection is closed");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return HealthCheckResult.Unhealthy(ex.Message, ex);
+            return new HealthCheckResult(context.Registration.FailureStatus, ex.Message, ex);
         }
     }
 }
