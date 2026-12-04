@@ -36,7 +36,7 @@ jobs:
           java-version: 21 # the SonarScanner for .NET runs on Java
 
       - name: Install SonarScanner for .NET
-        run: dotnet tool install --global dotnet-sonarscanner
+        run: dotnet tool install --global dotnet-sonarscanner --version 12.1.0
 
       # Exchanges the job's GitHub OIDC token for a 30-minute token scoped to this repo's project
       # and exports it as SONAR_TOKEN for the next steps.
