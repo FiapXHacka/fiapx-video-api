@@ -5,8 +5,8 @@ namespace FiapX.VideoApi.UnitTests.Domain;
 public sealed class VideoTests
 {
     private static readonly DateTimeOffset Now = new(2026, 11, 23, 18, 0, 0, TimeSpan.Zero);
-    private static readonly Guid VideoId = Guid.CreateVersion7(Now);
-    private static readonly Guid UserId = Guid.CreateVersion7(Now);
+    private static readonly Guid VideoId = Guid.Parse("019ab1c0-0000-7000-8000-000000000001");
+    private static readonly Guid UserId = Guid.Parse("019ab1c0-0000-7000-8000-000000000002");
 
     [Fact]
     public void CreatePendingUpload_ValidInput_StartsAsPendingUpload()
@@ -49,6 +49,16 @@ public sealed class VideoTests
     public void CreatePendingUpload_InvalidInput_Throws(Guid id, Guid userId, string fileName, string contentType, long size, string key)
     {
         Should.Throw<ArgumentException>(() => Video.CreatePendingUpload(id, userId, fileName, contentType, size, key, Now));
+    }
+
+    [Fact]
+    public void CreatePendingUpload_FileNameAtMaxLength_IsAccepted()
+    {
+        var name = new string('a', Video.MaxFileNameLength - 4) + ".mp4";
+
+        var video = Video.CreatePendingUpload(VideoId, UserId, name, "video/mp4", 1, "k", Now);
+
+        video.OriginalFileName.Length.ShouldBe(Video.MaxFileNameLength);
     }
 
     private static readonly DateTimeOffset Later = Now.AddMinutes(5);
