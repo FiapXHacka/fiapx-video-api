@@ -79,6 +79,40 @@ jobs:
       - name: Sonar end
         run: dotnet sonarscanner end /d:sonar.token="${SONAR_TOKEN}"
 
+  # Mutation testing of the domain (Stryker.NET): proves the unit tests actually catch broken business
+  # rules, not just execute them. Runs in parallel with `test`; fails below the break threshold in
+  # tests/FiapX.VideoApi.UnitTests/stryker-config.json.
+  mutation:
+    name: Mutation tests (domain)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Run Stryker
+        working-directory: tests/FiapX.VideoApi.UnitTests
+        run: |
+          dotnet tool restore
+          dotnet stryker --output "${RUNNER_TEMP}/stryker"
+
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        run: cat "${RUNNER_TEMP}"/stryker/reports/mutation-report.md >> "${GITHUB_STEP_SUMMARY}" || true
+
+      - name: Upload HTML report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-report
+          path: ${{ runner.temp }}/stryker/reports/mutation-report.html
+          if-no-files-found: ignore
+
   image:
     name: Build image
     runs-on: ubuntu-latest
