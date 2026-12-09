@@ -22,8 +22,8 @@ public sealed class VideoPersistenceTests : IAsyncLifetime
 
     public ValueTask DisposeAsync() => _postgres.DisposeAsync();
 
-    public static TheoryData<string> Paths() => new()
-    {
+    public static TheoryData<string> Paths() =>
+    [
         "uploaded",
         "processing",
         "completed-after-processing",
@@ -31,7 +31,7 @@ public sealed class VideoPersistenceTests : IAsyncLifetime
         "failed-after-processing",
         "failed-without-started",
         "expired",
-    };
+    ];
 
     [Theory]
     [MemberData(nameof(Paths))]
