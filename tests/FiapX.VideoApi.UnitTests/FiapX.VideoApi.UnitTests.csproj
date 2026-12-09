@@ -21,6 +21,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\FiapX.VideoApi.Api\FiapX.VideoApi.Api.csproj" />
+    <ProjectReference Include="..\..\src\FiapX.VideoApi.Domain\FiapX.VideoApi.Domain.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Shouldly" />

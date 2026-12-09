@@ -9,3 +9,4 @@ TestResults/
 .DS_Store
 coverage*.xml
 .sonarqube/
+StrykerOutput/
