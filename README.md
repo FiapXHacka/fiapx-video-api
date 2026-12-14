@@ -107,9 +107,11 @@ dotnet ef migrations add <Nome> -p src/FiapX.VideoApi.Infrastructure -s src/Fiap
 dotnet ef migrations script --idempotent -p src/FiapX.VideoApi.Infrastructure -s src/FiapX.VideoApi.Infrastructure -o db/schema.sql
 ```
 
-Com `Database__MigrateOnStartup=true`, várias réplicas podem subir juntas: o EF Core 9+ pega um lock de migração, e no
-Npgsql esse lock é um `LOCK TABLE "__EFMigrationsHistory" IN ACCESS EXCLUSIVE MODE`. Só uma réplica aplica as
-migrations; as outras esperam e encontram tudo aplicado.
+Com `Database__MigrateOnStartup=true`, várias réplicas podem subir juntas porque `MigrationLock` envolve a migração
+inteira num `pg_advisory_lock` de sessão. O lock nativo **não basta**: o Npgsql trava a `__EFMigrationsHistory` dentro da
+transação, e o EF Core 10 faz commit a cada migration. O lock é solto entre uma migration e outra, enquanto a lista de
+pendentes foi lida uma vez só. Com duas migrations pendentes, outra réplica aplica a segunda nesse intervalo, e esta falha
+ao aplicá-la de novo ("column already exists"). Um teste de integração roda 4 migrações simultâneas num banco vazio.
 
 ## CI
 
