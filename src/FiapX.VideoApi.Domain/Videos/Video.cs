@@ -6,10 +6,14 @@ namespace FiapX.VideoApi.Domain.Videos;
 /// UPLOADED → COMPLETED | FAILED when <c>video.processing-started</c> is lost or late.
 /// Transitions are monotonic: a transition that is not allowed from the current state is a no-op
 /// that returns <c>false</c>, never an exception, so duplicated and out-of-order events are harmless.
-/// COMPLETED, FAILED and EXPIRED are terminal.
+/// COMPLETED, FAILED and EXPIRED are terminal, with one exception: FAILED → COMPLETED when the error is
+/// <see cref="ProcessingTimeoutErrorCode"/> (the reconciler gave up, but the result arrived later).
 /// </summary>
 public sealed class Video
 {
+    /// <summary>Error code of a video that ran out of time; the only failure a late result can still correct.</summary>
+    public const string ProcessingTimeoutErrorCode = "PROCESSING_TIMEOUT";
+
     public const int MaxFileNameLength = 255;
 
     private Video()
@@ -96,10 +100,14 @@ public sealed class Video
         return true;
     }
 
-    /// <summary>UPLOADED → PROCESSING, on <c>video.processing-started</c>.</summary>
+    /// <summary>
+    /// UPLOADED → PROCESSING, on <c>video.processing-started</c>. While PROCESSING, a newer start (the job was redelivered)
+    /// renews <see cref="ProcessingStartedAt"/>, which the reconciler timeout counts from; an older or equal one is ignored.
+    /// </summary>
     public bool StartProcessing(DateTimeOffset startedAt, DateTimeOffset now)
     {
-        if (Status != VideoStatus.Uploaded)
+        var isRestart = Status == VideoStatus.Processing && startedAt > ProcessingStartedAt;
+        if (Status != VideoStatus.Uploaded && !isRestart)
         {
             return false;
         }
@@ -110,14 +118,14 @@ public sealed class Video
         return true;
     }
 
-    /// <summary>UPLOADED | PROCESSING → COMPLETED, on <c>video.processed</c>.</summary>
+    /// <summary>UPLOADED | PROCESSING | FAILED (timeout only) → COMPLETED, on <c>video.processed</c>. Clears the error.</summary>
     public bool Complete(int frameCount, string resultKey, long resultSizeBytes, DateTimeOffset now)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(frameCount);
         ArgumentException.ThrowIfNullOrWhiteSpace(resultKey);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(resultSizeBytes);
 
-        if (!IsAwaitingResult)
+        if (!IsAwaitingResult && !HasTimedOut)
         {
             return false;
         }
@@ -126,6 +134,8 @@ public sealed class Video
         FrameCount = frameCount;
         ResultKey = resultKey;
         ResultSizeBytes = resultSizeBytes;
+        ErrorCode = null;
+        ErrorMessage = null;
         FinishedAt = now;
         UpdatedAt = now;
         return true;
@@ -165,4 +175,6 @@ public sealed class Video
     }
 
     private bool IsAwaitingResult => Status is VideoStatus.Uploaded or VideoStatus.Processing;
+
+    private bool HasTimedOut => Status == VideoStatus.Failed && ErrorCode == ProcessingTimeoutErrorCode;
 }

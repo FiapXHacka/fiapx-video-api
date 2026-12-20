@@ -123,6 +123,7 @@ public sealed class VideoTests
         [(VideoStatus.Uploaded, Transition.StartProcessing)] = VideoStatus.Processing,
         [(VideoStatus.Uploaded, Transition.Complete)] = VideoStatus.Completed,
         [(VideoStatus.Uploaded, Transition.Fail)] = VideoStatus.Failed,
+        [(VideoStatus.Processing, Transition.StartProcessing)] = VideoStatus.Processing,
         [(VideoStatus.Processing, Transition.Complete)] = VideoStatus.Completed,
         [(VideoStatus.Processing, Transition.Fail)] = VideoStatus.Failed,
     };
@@ -213,6 +214,62 @@ public sealed class VideoTests
 
         video.ProcessingStartedAt.ShouldBe(startedAt);
         video.UpdatedAt.ShouldBe(Later);
+    }
+
+    [Fact]
+    public void StartProcessing_RedeliveredWhileProcessing_RenewsTheStartTime()
+    {
+        var video = VideoIn(VideoStatus.Processing);
+        var restartedAt = Now.AddMinutes(30);
+
+        video.StartProcessing(restartedAt, Later).ShouldBeTrue();
+
+        video.Status.ShouldBe(VideoStatus.Processing);
+        video.ProcessingStartedAt.ShouldBe(restartedAt);
+        video.UpdatedAt.ShouldBe(Later);
+    }
+
+    [Fact]
+    public void StartProcessing_OlderStartArrivingLate_DoesNotMoveTheStartTimeBack()
+    {
+        var video = VideoIn(VideoStatus.Processing);
+        var before = Snapshot(video);
+
+        video.StartProcessing(Now.AddMinutes(-1), Later).ShouldBeFalse();
+
+        Snapshot(video).ShouldBe(before);
+    }
+
+    [Fact]
+    public void Complete_AfterProcessingTimeout_CorrectsTheStatusAndClearsTheError()
+    {
+        var video = VideoIn(VideoStatus.Processing);
+        video.Fail(Video.ProcessingTimeoutErrorCode, "Processing took too long.", Now);
+
+        video.Complete(42, "results/u/v/frames.zip", 4096, Later).ShouldBeTrue();
+
+        video.Status.ShouldBe(VideoStatus.Completed);
+        video.ResultKey.ShouldBe("results/u/v/frames.zip");
+        video.ErrorCode.ShouldBeNull();
+        video.ErrorMessage.ShouldBeNull();
+        video.FinishedAt.ShouldBe(Later);
+        video.UpdatedAt.ShouldBe(Later);
+    }
+
+    [Theory]
+    [InlineData(Transition.MarkUploaded)]
+    [InlineData(Transition.StartProcessing)]
+    [InlineData(Transition.Fail)]
+    [InlineData(Transition.Expire)]
+    public void ProcessingTimeout_OnlyAcceptsTheLateResult(Transition transition)
+    {
+        var video = VideoIn(VideoStatus.Processing);
+        video.Fail(Video.ProcessingTimeoutErrorCode, "Processing took too long.", Now);
+        var before = Snapshot(video);
+
+        Apply(video, transition).ShouldBeFalse();
+
+        Snapshot(video).ShouldBe(before);
     }
 
     [Fact]
