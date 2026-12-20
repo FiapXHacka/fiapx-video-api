@@ -113,7 +113,18 @@ transação, e o EF Core 10 faz commit a cada migration. O lock é solto entre u
 pendentes foi lida uma vez só. Com duas migrations pendentes, outra réplica aplica a segunda nesse intervalo, e esta falha
 ao aplicá-la de novo ("column already exists"). Um teste de integração roda 4 migrações simultâneas num banco vazio.
 
+### Testes de mutação
+
+O Stryker.NET altera o código do domínio (troca `==` por `!=`, remove `return`, etc.) e confere se algum teste unitário
+falha. A configuração fica em `tests/FiapX.VideoApi.UnitTests/stryker-config.json`; o CI reprova abaixo de 85%.
+
+```bash
+dotnet tool restore
+cd tests/FiapX.VideoApi.UnitTests && dotnet stryker   # relatório em StrykerOutput/<data>/reports/mutation-report.html
+```
+
 ## CI
 
 `.github/workflows/ci.yml`: build → checagem das migrations e do `db/schema.sql` → testes (unitários e integração) com cobertura → SonarQube Cloud (análise *secretless*
-via OIDC) → build da imagem. `commit-lint.yml` exige Conventional Commits em inglês, sem `Co-authored-by`.
+via OIDC) → build da imagem. Em paralelo, o job `mutation` roda o Stryker no domínio e publica o relatório HTML como
+artefato. `commit-lint.yml` exige Conventional Commits em inglês, sem `Co-authored-by`.

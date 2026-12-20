@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using RabbitMQ.Client;
+using RabbitMQ.Client.Exceptions;
 using Testcontainers.PostgreSql;
 using Testcontainers.RabbitMq;
 
@@ -66,6 +67,23 @@ public sealed class PlatformFixture : IAsyncLifetime
 
         // Starts the host: migrations run, the relay and the consumer start.
         _ = Factory.Server;
+
+        // The consumer declares the topology in the background: publishing before that returns NO_ROUTE.
+        await Eventually.ReturnsAsync(StatusQueueHasConsumerAsync, ready => ready);
+    }
+
+    private async Task<bool> StatusQueueHasConsumerAsync()
+    {
+        await using var connection = await ConnectToBrokerAsync();
+        await using var channel = await connection.CreateChannelAsync();
+        try
+        {
+            return (await channel.QueueDeclarePassiveAsync(RabbitMqTopology.StatusQueue)).ConsumerCount > 0;
+        }
+        catch (OperationInterruptedException)
+        {
+            return false; // The queue does not exist yet.
+        }
     }
 
     public async Task<IConnection> ConnectToBrokerAsync() =>
