@@ -30,6 +30,7 @@ public sealed class NoConsumersFixture : IAsyncLifetime
             builder.UseSetting("Auth:MetadataAddress", FakeIdentity.MetadataAddress);
             builder.UseSetting("Auth:RequireHttpsMetadata", "false");
             builder.UseSetting("Database:MigrateOnStartup", "true");
+            builder.UseSetting("S3:Bucket", "fiapx-videos-test"); // required at startup; signing never calls S3
         });
         _ = Factory.Server;
     }

@@ -17,16 +17,18 @@ cliente ── JWT ──▶ API Gateway ──▶ video-api (este repo) ──�
                                      └◀── video-api.video-status ◀── processing-started | processed | processing-failed
 ```
 
-## Estado atual (scaffold, issue #1)
+## Estado atual
 
 | Pronto | Próximas issues |
 |---|---|
-| Clean Architecture (Domain, Application, Infrastructure, Api) | #2 máquina de estados do Vídeo |
-| EF Core 10 + Npgsql, migration inicial = [`db/schema.sql`](db/schema.sql) | #3 `POST /videos` com URL pré-assinada |
-| Outbox transacional + relay com publisher confirms | #4 confirmar upload e publicar `video.uploaded` |
-| Consumer com ack manual, inbox e DLQ | #5 handlers dos eventos de processamento |
-| Validação de JWT RS256 do identity-service | #6 listagem com cache Redis, #7 download |
-| `/health/live`, `/health/ready`, OpenTelemetry (OTLP), logs JSON | #9 manifests Kubernetes e deploy |
+| Clean Architecture (Domain, Application, Infrastructure, Api) | #4 confirmar upload e publicar `video.uploaded` |
+| EF Core 10 + Npgsql, migration inicial = [`db/schema.sql`](db/schema.sql) | #5 handlers dos eventos de processamento |
+| Outbox transacional + relay com publisher confirms | #6 listagem com cache Redis, #7 download |
+| Consumer com ack manual, inbox e DLQ | #8 reconciliação |
+| Validação de JWT RS256 do identity-service | #9 manifests Kubernetes e deploy |
+| `/health/live`, `/health/ready`, OpenTelemetry (OTLP), logs JSON | |
+| #2 máquina de estados do Vídeo | |
+| #3 `POST /videos` com URL pré-assinada e rate limit | |
 
 ## Estrutura
 
@@ -80,9 +82,45 @@ Chaves canônicas, iguais nos três serviços .NET. Credenciais só por variáve
 | `Auth__MetadataAddress` | `http://identity-service:8080/.well-known/openid-configuration` | Descoberta OIDC acessível pelo serviço |
 | `Auth__RequireHttpsMetadata` | `true` (`false` só localmente) | |
 | `Database__MigrateOnStartup` | `false` (`true` no docker-compose) | Aplicar migrations ao subir |
+| `ConnectionStrings__Redis` | `redis:6379` | Rate limit; vazio = sem limite (falha aberto) |
+| `S3__Bucket` | `fiapx-videos-local` | Obrigatório |
+| `S3__ServiceUrl` | `http://s3:9000` (vazio na AWS) | Endpoint que a API usa |
+| `S3__PublicServiceUrl` | `http://localhost:9000` (vazio na AWS) | Endpoint escrito nas URLs pré-assinadas, aberto pelo cliente |
+| `S3__ForcePathStyle` / `S3__Region` | `true` no compose / `us-east-1` | |
+| `S3__AccessKey` / `S3__SecretKey` | só local | Na AWS, a cadeia padrão de credenciais (IRSA) |
+| `Uploads__MaxSizeBytes` / `Uploads__UrlLifetime` | `524288000` / `00:15:00` | ADR-0018 / ADR-0008 |
+| `RateLimiting__CreateVideo__PermitLimit` / `Window` | `30` / `00:01:00` | ADR-0010 |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` | `http://otel-lgtm:4317` / `video-api` | Sem endpoint, nada é exportado |
 
 `GET /me` devolve `sub`, `email` e `name` do token: serve para conferir que um token do identity-service é aceito aqui.
+
+### `POST /videos` (#3)
+
+```http
+POST /videos
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{ "fileName": "aula.mp4", "contentType": "video/mp4", "sizeBytes": 10485760 }
+```
+
+`201 Created` (`Location: /videos/{videoId}`) com `{ "videoId", "uploadUrl", "expiresAt" }`. O cliente envia os bytes
+direto ao S3, sem passar pela API (ADR-0008):
+
+```bash
+curl -X PUT -H "Content-Type: video/mp4" --data-binary @aula.mp4 "$uploadUrl"
+```
+
+- Validação (`400` com `errors` por campo): extensão `.mp4`, `.avi`, `.mov` ou `.mkv`; `contentType` `video/*`;
+  `sizeBytes` de 1 byte a 500 MB; nome com até 255 caracteres, sem barras.
+- O vídeo é criado em `PENDING_UPLOAD` com a chave `uploads/{userId}/{videoId}/original.{ext}`: só ids, nada digitado
+  pelo usuário vira caminho.
+- A URL (SigV4, 15 min) assina `Content-Type` e `Content-Length`: um upload de outro tipo ou tamanho recebe `403` do S3
+  (testado contra o RustFS). O tamanho real ainda é conferido com `HEAD` na confirmação (#4).
+- No compose, a URL usa `S3__PublicServiceUrl` (`localhost:9000`), porque `s3:9000` só resolve dentro da rede.
+- **Rate limit** (ADR-0010): 30 criações por minuto por usuário, janela fixa no Redis compartilhada entre as réplicas.
+  Acima disso, `429` com `Retry-After` até o fim da janela. Com o Redis fora do ar a requisição passa (falha aberto) e
+  conta em `fiapx.rate_limit.fail_open`; recusas contam em `fiapx.rate_limit.rejected`.
 
 ## Desenvolvimento
 
