@@ -1,0 +1,10 @@
+{
+  "stryker-config": {
+    "project": "FiapX.VideoApi.Domain.csproj",
+    "test-runner": "mtp",
+    "coverage-analysis": "off",
+    "ignore-methods": ["*Exception.ctor", "ArgumentException.ThrowIf*", "ArgumentOutOfRangeException.ThrowIf*"],
+    "reporters": ["cleartext", "html", "markdown"],
+    "thresholds": { "high": 95, "low": 85, "break": 85 }
+  }
+}
