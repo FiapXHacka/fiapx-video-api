@@ -25,13 +25,37 @@ public sealed class UploadPolicy
 
     /// <summary>Lifetime of the presigned PUT URL (ADR-0008: 15 min).</summary>
     public TimeSpan UrlLifetime { get; set; } = TimeSpan.FromMinutes(15);
+
+    /// <summary>Frames per second requested in <c>video.uploaded</c> (the prototype's 1 frame/s).</summary>
+    public double FramesPerSecond { get; set; } = 1;
 }
 
 public interface IVideoRepository
 {
     void Add(Video video);
 
+    Task<Video?> FindAsync(Guid id, CancellationToken cancellationToken);
+
+    /// <exception cref="ConcurrentUpdateException">Another request changed the same video first.</exception>
     Task SaveChangesAsync(CancellationToken cancellationToken);
+}
+
+/// <summary>The optimistic concurrency check failed: the video changed since it was read.</summary>
+public sealed class ConcurrentUpdateException : Exception
+{
+    public ConcurrentUpdateException()
+    {
+    }
+
+    public ConcurrentUpdateException(string message)
+        : base(message)
+    {
+    }
+
+    public ConcurrentUpdateException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
 }
 
 /// <summary>Presigns the direct upload to the object store; the bytes never go through the API (ADR-0008).</summary>

@@ -55,6 +55,12 @@ jobs:
           /d:sonar.coverage.exclusions="**/Program.cs,**/Migrations/**,**/DesignTime*.cs"
           /d:sonar.cpd.exclusions="**/Migrations/**"
 
+      # The contract tests validate against a copy of the platform contract; fail when the copy drifts.
+      - name: Contract copy is up to date with fiapx
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/FiapXHacka/fiapx/main/docs/contracts/asyncapi.yaml \
+            | diff -u - tests/FiapX.VideoApi.UnitTests/Contracts/asyncapi.yaml
+
       - name: Build
         run: dotnet build FiapX.VideoApi.slnx -c Release --no-incremental
 
