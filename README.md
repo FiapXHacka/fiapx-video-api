@@ -107,11 +107,24 @@ dotnet ef migrations add <Nome> -p src/FiapX.VideoApi.Infrastructure -s src/Fiap
 dotnet ef migrations script --idempotent -p src/FiapX.VideoApi.Infrastructure -s src/FiapX.VideoApi.Infrastructure -o db/schema.sql
 ```
 
-Com `Database__MigrateOnStartup=true`, várias réplicas podem subir juntas: o EF Core 9+ pega um lock de migração, e no
-Npgsql esse lock é um `LOCK TABLE "__EFMigrationsHistory" IN ACCESS EXCLUSIVE MODE`. Só uma réplica aplica as
-migrations; as outras esperam e encontram tudo aplicado.
+Com `Database__MigrateOnStartup=true`, várias réplicas podem subir juntas porque `MigrationLock` envolve a migração
+inteira num `pg_advisory_lock` de sessão. O lock nativo **não basta**: o Npgsql trava a `__EFMigrationsHistory` dentro da
+transação, e o EF Core 10 faz commit a cada migration. O lock é solto entre uma migration e outra, enquanto a lista de
+pendentes foi lida uma vez só. Com duas migrations pendentes, outra réplica aplica a segunda nesse intervalo, e esta falha
+ao aplicá-la de novo ("column already exists"). Um teste de integração roda 4 migrações simultâneas num banco vazio.
+
+### Testes de mutação
+
+O Stryker.NET altera o código do domínio (troca `==` por `!=`, remove `return`, etc.) e confere se algum teste unitário
+falha. A configuração fica em `tests/FiapX.VideoApi.UnitTests/stryker-config.json`; o CI reprova abaixo de 85%.
+
+```bash
+dotnet tool restore
+cd tests/FiapX.VideoApi.UnitTests && dotnet stryker   # relatório em StrykerOutput/<data>/reports/mutation-report.html
+```
 
 ## CI
 
 `.github/workflows/ci.yml`: build → checagem das migrations e do `db/schema.sql` → testes (unitários e integração) com cobertura → SonarQube Cloud (análise *secretless*
-via OIDC) → build da imagem. `commit-lint.yml` exige Conventional Commits em inglês, sem `Co-authored-by`.
+via OIDC) → build da imagem. Em paralelo, o job `mutation` roda o Stryker no domínio e publica o relatório HTML como
+artefato. `commit-lint.yml` exige Conventional Commits em inglês, sem `Co-authored-by`.

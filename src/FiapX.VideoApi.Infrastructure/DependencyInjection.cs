@@ -61,6 +61,6 @@ public static class DependencyInjection
         ArgumentNullException.ThrowIfNull(host);
         await using var scope = host.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<VideoDbContext>();
-        await db.Database.MigrateAsync();
+        await db.MigrateWithLockAsync();
     }
 }
