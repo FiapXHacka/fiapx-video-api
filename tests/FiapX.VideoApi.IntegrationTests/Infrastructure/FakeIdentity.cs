@@ -33,7 +33,8 @@ public sealed class FakeIdentity : IDisposable
         string? issuer = Issuer,
         string? audience = Audience,
         DateTime? expires = null,
-        SigningCredentials? credentials = null)
+        SigningCredentials? credentials = null,
+        string subject = "01936f50-0000-7000-8000-000000000042")
     {
         var now = DateTime.UtcNow;
         var exp = expires ?? now.AddMinutes(10);
@@ -43,7 +44,7 @@ public sealed class FakeIdentity : IDisposable
             Audience = audience,
             Subject = new ClaimsIdentity(
             [
-                new Claim("sub", "01936f50-0000-7000-8000-000000000042"),
+                new Claim("sub", subject),
                 new Claim("email", "investor@fiapx.test"),
                 new Claim("name", "Investor"),
             ]),

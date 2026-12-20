@@ -1,6 +1,7 @@
 using FiapX.VideoApi.Api.Auth;
 using FiapX.VideoApi.Api.Health;
 using FiapX.VideoApi.Api.Observability;
+using FiapX.VideoApi.Api.Videos;
 using FiapX.VideoApi.Infrastructure;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -18,6 +19,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddVideoApiInfrastructure(builder.Configuration);
 builder.Services.AddVideoApiAuthentication(builder.Configuration);
 builder.Services.AddVideoApiTelemetry(builder.Configuration);
+builder.Services.AddVideoEndpoints(builder.Configuration);
 
 var app = builder.Build();
 
@@ -28,6 +30,7 @@ app.UseAuthorization();
 
 app.MapVideoApiHealthChecks();
 app.MapMe();
+app.MapVideos();
 
 if (app.Configuration.GetValue<bool>("Database:MigrateOnStartup"))
 {
