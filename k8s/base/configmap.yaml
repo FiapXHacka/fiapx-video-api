@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: video-api-config
+data:
+  ASPNETCORE_HTTP_PORTS: "8080"
+  OTEL_SERVICE_NAME: "video-api"
+  Auth__Audience: "fiapx-api"
+  Outbox__Enabled: "true"
+  RabbitMq__ClientName: "video-api"
+  RabbitMq__Exchange: "fiapx.events"
+  RabbitMq__DeadLetterExchange: "fiapx.dlx"
+  Database__MigrateOnStartup: "false"
