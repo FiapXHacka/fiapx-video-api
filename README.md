@@ -22,7 +22,7 @@ cliente ── JWT ──▶ API Gateway ──▶ video-api (este repo) ──�
 | Pronto | Próximas issues |
 |---|---|
 | Clean Architecture (Domain, Application, Infrastructure, Api) | #5 handlers dos eventos de processamento |
-| EF Core 10 + Npgsql, migration inicial = [`db/schema.sql`](db/schema.sql) | #6 listagem com cache Redis |
+| EF Core 10 + Npgsql, migration inicial = [`db/schema.sql`](db/schema.sql) | |
 | Outbox transacional + relay com publisher confirms | #8 reconciliação |
 | Consumer com ack manual, inbox e DLQ | #9 manifests Kubernetes e deploy |
 | Validação de JWT RS256 do identity-service | |
@@ -31,6 +31,7 @@ cliente ── JWT ──▶ API Gateway ──▶ video-api (este repo) ──�
 | #3 `POST /videos` com URL pré-assinada e rate limit | |
 | #4 `POST /videos/{id}/upload-complete` + `video.uploaded` (outbox) | |
 | #7 `GET /videos/{id}/download` (URL pré-assinada) | |
+| #6 `GET /videos` (cache Redis) e `GET /videos/{id}` | |
 
 ## Estrutura
 
@@ -93,6 +94,7 @@ Chaves canônicas, iguais nos três serviços .NET. Credenciais só por variáve
 | `Uploads__MaxSizeBytes` / `Uploads__UrlLifetime` | `524288000` / `00:15:00` | ADR-0018 / ADR-0008 |
 | `Uploads__FramesPerSecond` | `1` | `options.fps` do `video.uploaded` |
 | `Downloads__UrlLifetime` | `00:05:00` | Validade da URL de download (ADR-0008) |
+| `Cache__VideoListTtl` | `00:00:30` | TTL das páginas da listagem (ADR-0010) |
 | `RateLimiting__CreateVideo__PermitLimit` / `Window` | `30` / `00:01:00` | ADR-0010 |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` | `http://otel-lgtm:4317` / `video-api` | Sem endpoint, nada é exportado |
 
@@ -146,7 +148,7 @@ O payload do `video.uploaded` é validado contra uma cópia do `asyncapi.yaml` d
 (`tests/FiapX.VideoApi.UnitTests/Contracts`), com os testes negativos que provam que o validador recusa um payload
 inválido. O CI falha se a cópia divergir do `fiapx`.
 
-A invalidação do cache da listagem entra com o cache, no #6.
+A confirmação invalida o cache da listagem do usuário (ver #6 abaixo).
 
 ### `GET /videos/{id}/download` (#7)
 
@@ -165,6 +167,23 @@ curl -L -OJ -H "Authorization: Bearer $TOKEN" http://localhost:8080/videos/$VIDE
 ```
 
 O `-L` segue o redirect sem reenviar o token para outro host; a assinatura da URL é a autorização.
+
+### `GET /videos` e `GET /videos/{id}` (#6)
+
+`GET /videos?page=1&pageSize=20&status=PROCESSING` devolve `{ items, page, pageSize, total }`, do mais novo para o mais
+antigo. Cada item traz `id, fileName, status, frameCount, errorCode, errorMessage, createdAt, completedAt`. `pageSize` vai
+de 1 a 50, e `status` é opcional. `GET /videos/{id}` traz o detalhe, com `downloadUrl` quando `COMPLETED`.
+
+- **Isolamento:** toda consulta filtra `user_id = sub`; o vídeo de outro usuário é `404`.
+- **Cache-aside no Redis** (ADR-0010, TTL 30 s), por página, tamanho e filtro.
+- **Geração por usuário em vez de apagar chaves.** A chave `videos:user:{userId}:gen` faz parte de toda chave de página, e
+  invalidar é incrementá-la; as páginas antigas não são mais lidas e expiram pelo TTL. Isso dispensa o `SCAN`/conjunto de
+  índice e não tem a corrida do "apagar": uma leitura do banco feita antes do commit grava a página na geração antiga.
+- **Invalidação depois do commit, para qualquer escrita:** um interceptor do EF Core coleta os usuários dos vídeos
+  inseridos ou alterados e invalida logo depois do `SaveChanges`, ou no commit quando há transação explícita (os
+  consumers de eventos rodam numa, com a inbox). Rollback descarta. Criar, confirmar e os handlers de eventos (#5) e o
+  reconciliador (#8) invalidam sem precisar saber do cache.
+- **Redis fora do ar:** a listagem vem do Postgres (testado). Métrica `fiapx.cache.requests{cache, result=hit|miss|error}`.
 
 ## Desenvolvimento
 

@@ -1,3 +1,4 @@
+using FiapX.VideoApi.Infrastructure.Caching;
 using FiapX.VideoApi.Infrastructure.Messaging;
 using FiapX.VideoApi.Infrastructure.RateLimiting;
 using OpenTelemetry;
@@ -26,7 +27,8 @@ internal static class TelemetrySetup
                 .AddHttpClientInstrumentation()
                 .AddRuntimeInstrumentation()
                 .AddMeter("Npgsql")
-                .AddMeter(RateLimitMetrics.MeterName))
+                .AddMeter(RateLimitMetrics.MeterName)
+                .AddMeter(CacheMetrics.MeterName))
             .WithLogging();
 
         // Without an endpoint (unit/integration tests, plain `dotnet run`) nothing is exported.
