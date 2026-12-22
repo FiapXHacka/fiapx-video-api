@@ -22,7 +22,7 @@ cliente ── JWT ──▶ API Gateway ──▶ video-api (este repo) ──�
 | Pronto | Próximas issues |
 |---|---|
 | Clean Architecture (Domain, Application, Infrastructure, Api) | #5 handlers dos eventos de processamento |
-| EF Core 10 + Npgsql, migration inicial = [`db/schema.sql`](db/schema.sql) | #6 listagem com cache Redis, #7 download |
+| EF Core 10 + Npgsql, migration inicial = [`db/schema.sql`](db/schema.sql) | #6 listagem com cache Redis |
 | Outbox transacional + relay com publisher confirms | #8 reconciliação |
 | Consumer com ack manual, inbox e DLQ | #9 manifests Kubernetes e deploy |
 | Validação de JWT RS256 do identity-service | |
@@ -30,6 +30,7 @@ cliente ── JWT ──▶ API Gateway ──▶ video-api (este repo) ──�
 | #2 máquina de estados do Vídeo | |
 | #3 `POST /videos` com URL pré-assinada e rate limit | |
 | #4 `POST /videos/{id}/upload-complete` + `video.uploaded` (outbox) | |
+| #7 `GET /videos/{id}/download` (URL pré-assinada) | |
 
 ## Estrutura
 
@@ -91,6 +92,7 @@ Chaves canônicas, iguais nos três serviços .NET. Credenciais só por variáve
 | `S3__AccessKey` / `S3__SecretKey` | só local | Na AWS, a cadeia padrão de credenciais (IRSA) |
 | `Uploads__MaxSizeBytes` / `Uploads__UrlLifetime` | `524288000` / `00:15:00` | ADR-0018 / ADR-0008 |
 | `Uploads__FramesPerSecond` | `1` | `options.fps` do `video.uploaded` |
+| `Downloads__UrlLifetime` | `00:05:00` | Validade da URL de download (ADR-0008) |
 | `RateLimiting__CreateVideo__PermitLimit` / `Window` | `30` / `00:01:00` | ADR-0010 |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` | `http://otel-lgtm:4317` / `video-api` | Sem endpoint, nada é exportado |
 
@@ -145,6 +147,24 @@ O payload do `video.uploaded` é validado contra uma cópia do `asyncapi.yaml` d
 inválido. O CI falha se a cópia divergir do `fiapx`.
 
 A invalidação do cache da listagem entra com o cache, no #6.
+
+### `GET /videos/{id}/download` (#7)
+
+O zip não passa pela API (ADR-0008): ela responde `302` para uma URL pré-assinada de `GET` (5 min, `Cache-Control:
+no-store`), e o cliente baixa direto do S3. A URL leva `response-content-disposition`, então o navegador salva
+`frames-{nome do vídeo}.zip` (com `filename*` UTF-8 para acentos) em vez de um `frames.zip` genérico.
+
+| Situação | Resposta |
+|---|---|
+| `COMPLETED` | `302 Location: <URL pré-assinada>` |
+| Outro status | `409` com `status` atual (ex.: `PROCESSING`) |
+| Vídeo de outro usuário ou inexistente | `404` |
+
+```bash
+curl -L -OJ -H "Authorization: Bearer $TOKEN" http://localhost:8080/videos/$VIDEO_ID/download
+```
+
+O `-L` segue o redirect sem reenviar o token para outro host; a assinatura da URL é a autorização.
 
 ## Desenvolvimento
 

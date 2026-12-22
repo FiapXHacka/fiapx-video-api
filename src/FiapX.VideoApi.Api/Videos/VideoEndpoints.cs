@@ -44,6 +44,8 @@ internal static class VideoEndpoints
             .WithName("CreateVideo");
         videos.MapPost("/{id:guid}/upload-complete", CompleteUploadAsync)
             .WithName("CompleteUpload");
+        videos.MapGet("/{id:guid}/download", DownloadAsync)
+            .WithName("DownloadVideo");
         return endpoints;
     }
 
@@ -99,6 +101,39 @@ internal static class VideoEndpoints
                 statusCode: StatusCodes.Status409Conflict, title: "Upload diferente do declarado", detail: result.Detail),
             _ => Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Upload expirado", detail: result.Detail),
         };
+    }
+
+    /// <summary>
+    /// <c>GET /videos/{id}/download</c>: <c>302</c> to a presigned GET of the zip (5 min); the bytes go straight from the
+    /// object store to the client (ADR-0008). Not COMPLETED → <c>409</c> with the current status.
+    /// </summary>
+    private static async Task<IResult> DownloadAsync(
+        Guid id,
+        HttpContext context,
+        DownloadVideoHandler handler,
+        CancellationToken cancellationToken)
+    {
+        if (context.User.UserId() is not { } userId)
+        {
+            return Results.Unauthorized();
+        }
+
+        var result = await handler.HandleAsync(new DownloadVideoQuery(userId, id), cancellationToken);
+        switch (result.Outcome)
+        {
+            case DownloadVideoOutcome.Ready:
+                context.Response.Headers.CacheControl = "no-store"; // the URL expires; never reuse a cached redirect
+                return Results.Redirect(result.Url!.ToString());
+            case DownloadVideoOutcome.NotReady:
+                var status = VideoStatusText.Of(result.Status!.Value);
+                return Results.Problem(
+                    statusCode: StatusCodes.Status409Conflict,
+                    title: "Vídeo ainda não disponível para download",
+                    detail: $"O vídeo está em {status}; o download fica disponível quando o processamento terminar (COMPLETED).",
+                    extensions: new Dictionary<string, object?>(StringComparer.Ordinal) { ["status"] = status });
+            default:
+                return Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "Vídeo não encontrado");
+        }
     }
 
     private static async ValueTask<object?> RateLimitCreate(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
