@@ -109,21 +109,6 @@ public sealed class CreateVideoHandlerTests
         await Task.CompletedTask;
     }
 
-    private sealed class FakeRepository : IVideoRepository
-    {
-        public List<Video> Added { get; } = [];
-
-        public int Saved { get; private set; }
-
-        public void Add(Video video) => Added.Add(video);
-
-        public Task SaveChangesAsync(CancellationToken cancellationToken)
-        {
-            Saved++;
-            return Task.CompletedTask;
-        }
-    }
-
     private sealed class FakeSigner : IUploadUrlSigner
     {
         public List<(string Key, string ContentType, long Size, DateTimeOffset ExpiresAt)> Calls { get; } = [];

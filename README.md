@@ -21,14 +21,15 @@ cliente ── JWT ──▶ API Gateway ──▶ video-api (este repo) ──�
 
 | Pronto | Próximas issues |
 |---|---|
-| Clean Architecture (Domain, Application, Infrastructure, Api) | #4 confirmar upload e publicar `video.uploaded` |
-| EF Core 10 + Npgsql, migration inicial = [`db/schema.sql`](db/schema.sql) | #5 handlers dos eventos de processamento |
-| Outbox transacional + relay com publisher confirms | #6 listagem com cache Redis, #7 download |
-| Consumer com ack manual, inbox e DLQ | #8 reconciliação |
-| Validação de JWT RS256 do identity-service | #9 manifests Kubernetes e deploy |
+| Clean Architecture (Domain, Application, Infrastructure, Api) | #5 handlers dos eventos de processamento |
+| EF Core 10 + Npgsql, migration inicial = [`db/schema.sql`](db/schema.sql) | #6 listagem com cache Redis, #7 download |
+| Outbox transacional + relay com publisher confirms | #8 reconciliação |
+| Consumer com ack manual, inbox e DLQ | #9 manifests Kubernetes e deploy |
+| Validação de JWT RS256 do identity-service | |
 | `/health/live`, `/health/ready`, OpenTelemetry (OTLP), logs JSON | |
 | #2 máquina de estados do Vídeo | |
 | #3 `POST /videos` com URL pré-assinada e rate limit | |
+| #4 `POST /videos/{id}/upload-complete` + `video.uploaded` (outbox) | |
 
 ## Estrutura
 
@@ -89,6 +90,7 @@ Chaves canônicas, iguais nos três serviços .NET. Credenciais só por variáve
 | `S3__ForcePathStyle` / `S3__Region` | `true` no compose / `us-east-1` | |
 | `S3__AccessKey` / `S3__SecretKey` | só local | Na AWS, a cadeia padrão de credenciais (IRSA) |
 | `Uploads__MaxSizeBytes` / `Uploads__UrlLifetime` | `524288000` / `00:15:00` | ADR-0018 / ADR-0008 |
+| `Uploads__FramesPerSecond` | `1` | `options.fps` do `video.uploaded` |
 | `RateLimiting__CreateVideo__PermitLimit` / `Window` | `30` / `00:01:00` | ADR-0010 |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` | `http://otel-lgtm:4317` / `video-api` | Sem endpoint, nada é exportado |
 
@@ -121,6 +123,28 @@ curl -X PUT -H "Content-Type: video/mp4" --data-binary @aula.mp4 "$uploadUrl"
 - **Rate limit** (ADR-0010): 30 criações por minuto por usuário, janela fixa no Redis compartilhada entre as réplicas.
   Acima disso, `429` com `Retry-After` até o fim da janela. Com o Redis fora do ar a requisição passa (falha aberto) e
   conta em `fiapx.rate_limit.fail_open`; recusas contam em `fiapx.rate_limit.rejected`.
+
+### `POST /videos/{id}/upload-complete` (#4)
+
+Depois do `PUT`, o cliente confirma. A API faz `HEAD` no objeto (pelo endpoint interno `S3__ServiceUrl`) e, numa única
+transação, passa o vídeo para `UPLOADED` e grava `video.uploaded` na outbox. O relay publica com publisher confirms, então
+**o broker fora do ar não impede a confirmação**: o evento espera na outbox (testado).
+
+| Situação | Resposta |
+|---|---|
+| Objeto no bucket com o tamanho declarado | `202 Accepted` `{ videoId, status: "UPLOADED" }` |
+| Já confirmado (ou já em processamento/concluído) | `202` com o status atual, sem novo evento |
+| Confirmações simultâneas | todas `202`, um único `video.uploaded` (token de concorrência do vídeo) |
+| Objeto inexistente (o `PUT` não terminou) | `409`; pode confirmar de novo depois do upload |
+| Objeto com outro tamanho ou acima do limite | `409` |
+| Upload expirado | `409`; é preciso criar o vídeo de novo |
+| Vídeo de outro usuário ou inexistente | `404` (não revela se o id existe) |
+
+O payload do `video.uploaded` é validado contra uma cópia do `asyncapi.yaml` do repo `fiapx`
+(`tests/FiapX.VideoApi.UnitTests/Contracts`), com os testes negativos que provam que o validador recusa um payload
+inválido. O CI falha se a cópia divergir do `fiapx`.
+
+A invalidação do cache da listagem entra com o cache, no #6.
 
 ## Desenvolvimento
 
