@@ -5,6 +5,7 @@ using FiapX.VideoApi.Infrastructure.Caching;
 using FiapX.VideoApi.Infrastructure.Messaging;
 using FiapX.VideoApi.Infrastructure.Persistence;
 using FiapX.VideoApi.Infrastructure.RateLimiting;
+using FiapX.VideoApi.Infrastructure.Reconciliation;
 using FiapX.VideoApi.Infrastructure.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -59,6 +60,7 @@ public static class DependencyInjection
         AddVideos(services, configuration);
         AddVideoListCache(services, configuration);
         AddRateLimiting(services, configuration);
+        AddReconciliation(services, configuration);
 
         services.AddHealthChecks()
             .AddDbContextCheck<VideoDbContext>("postgres", tags: [ReadyTag])
@@ -126,6 +128,22 @@ public static class DependencyInjection
         services.AddSingleton<VideoListCacheTransactionInterceptor>();
         services.AddScoped<IVideoReader, EfVideoReader>();
         services.AddScoped<ListVideosHandler>();
+    }
+
+    private static void AddReconciliation(IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddOptions<ReconciliationPolicy>()
+            .Bind(configuration.GetSection(ReconciliationPolicy.SectionName))
+            .ValidateDataAnnotations()
+            .Validate(o => o.Interval > TimeSpan.Zero && o.MessageRetention >= TimeSpan.FromDays(1), "Reconciliation:Interval must be positive and MessageRetention at least 1 day.")
+            // Each timeout must outlast the step before it (ADR-0007 time budget), or the reconciler fails videos on time.
+            .Validate<IOptions<UploadPolicy>>((o, uploads) => o.PendingUploadTimeout > uploads.Value.UrlLifetime, "Reconciliation:PendingUploadTimeout must be longer than Uploads:UrlLifetime.")
+            .Validate(o => o.ProcessingTimeout > TimeSpan.FromMinutes(40), "Reconciliation:ProcessingTimeout must be longer than the 40 min x-consumer-timeout of the worker queue.")
+            .Validate(o => o.UploadedTimeout >= o.ProcessingTimeout, "Reconciliation:UploadedTimeout must not be shorter than ProcessingTimeout.")
+            .ValidateOnStart();
+        services.AddSingleton<ReconciliationMetrics>();
+        services.AddScoped<VideoReconciliationProcessor>();
+        services.AddHostedService<VideoReconciler>();
     }
 
     private static void AddRateLimiting(IServiceCollection services, IConfiguration configuration)

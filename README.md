@@ -23,7 +23,7 @@ cliente ── JWT ──▶ API Gateway ──▶ video-api (este repo) ──�
 |---|---|
 | Clean Architecture (Domain, Application, Infrastructure, Api) | #5 handlers dos eventos de processamento |
 | EF Core 10 + Npgsql, migration inicial = [`db/schema.sql`](db/schema.sql) | |
-| Outbox transacional + relay com publisher confirms | #8 reconciliação |
+| Outbox transacional + relay com publisher confirms | |
 | Consumer com ack manual, inbox e DLQ | #9 manifests Kubernetes e deploy |
 | Validação de JWT RS256 do identity-service | |
 | `/health/live`, `/health/ready`, OpenTelemetry (OTLP), logs JSON | |
@@ -32,6 +32,7 @@ cliente ── JWT ──▶ API Gateway ──▶ video-api (este repo) ──�
 | #4 `POST /videos/{id}/upload-complete` + `video.uploaded` (outbox) | |
 | #7 `GET /videos/{id}/download` (URL pré-assinada) | |
 | #6 `GET /videos` (cache Redis) e `GET /videos/{id}` | |
+| #8 job de reconciliação e limpeza de outbox/inbox | |
 
 ## Estrutura
 
@@ -96,6 +97,9 @@ Chaves canônicas, iguais nos três serviços .NET. Credenciais só por variáve
 | `Downloads__UrlLifetime` | `00:05:00` | Validade da URL de download (ADR-0008) |
 | `Cache__VideoListTtl` | `00:00:30` | TTL das páginas da listagem (ADR-0010) |
 | `RateLimiting__CreateVideo__PermitLimit` / `Window` | `30` / `00:01:00` | ADR-0010 |
+| `Reconciliation__Interval` | `00:05:00` | Intervalo do job de reconciliação (#8) |
+| `Reconciliation__PendingUploadTimeout` / `UploadedTimeout` / `ProcessingTimeout` | `01:00:00` / `06:00:00` / `00:45:00` | Orçamento de tempo do ADR-0007 |
+| `Reconciliation__MessageRetention` / `BatchSize` | `7.00:00:00` / `100` | Retenção de outbox/inbox; vídeos por transação |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` | `http://otel-lgtm:4317` / `video-api` | Sem endpoint, nada é exportado |
 
 `GET /me` devolve `sub`, `email` e `name` do token: serve para conferir que um token do identity-service é aceito aqui.
@@ -184,6 +188,28 @@ de 1 a 50, e `status` é opcional. `GET /videos/{id}` traz o detalhe, com `downl
   consumers de eventos rodam numa, com a inbox). Rollback descarta. Criar, confirmar e os handlers de eventos (#5) e o
   reconciliador (#8) invalidam sem precisar saber do cache.
 - **Redis fora do ar:** a listagem vem do Postgres (testado). Métrica `fiapx.cache.requests{cache, result=hit|miss|error}`.
+
+### Reconciliação (#8)
+
+Rede de segurança do fluxo 3.7: nenhum vídeo aceito fica aberto para sempre. Um `BackgroundService` roda no start e depois
+a cada 5 min:
+
+| Situação | Prazo (ADR-0007) | Resultado |
+|---|---|---|
+| `PENDING_UPLOAD` | 1 h desde a criação | `EXPIRED` (sem evento: o upload nunca foi confirmado) |
+| `UPLOADED` (na fila) | 6 h desde a confirmação | `FAILED` (`PROCESSING_TIMEOUT`) + `video.processing-failed` na outbox |
+| `PROCESSING` | 45 min desde o **último** `video.processing-started` | idem |
+
+- **Prazos do ADR, não os 30 min da issue.** O `PROCESSING` precisa durar mais que o `x-consumer-timeout` de 40 min da fila
+  do worker, senão o reconciliador desiste de um vídeo que ainda está no prazo. E 6 h de fila num pico não é falha. A
+  configuração recusa subir se os prazos não respeitarem essa ordem.
+- **Várias réplicas:** cada lote trava suas linhas com `FOR UPDATE SKIP LOCKED`; duas réplicas nunca fecham o mesmo vídeo
+  (testado com 4 em paralelo), e um vídeo que um consumer está atualizando fica para a próxima rodada.
+- **Status e evento na mesma transação** (outbox). Se o `video.processed` chegar depois do timeout, o vídeo ainda vira
+  `COMPLETED` (máquina de estados do #2). O cache da listagem é invalidado pelo interceptor, como nas outras escritas.
+- **Limpeza:** linhas da outbox **publicadas** e da inbox com mais de 7 dias são apagadas. Um evento pendente nunca é
+  apagado, por mais velho que seja.
+- **Métricas:** `fiapx.reconciler.videos{status=EXPIRED|FAILED}` e `fiapx.reconciler.messages_deleted{table}`.
 
 ## Desenvolvimento
 
