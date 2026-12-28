@@ -10,4 +10,4 @@ data:
   RabbitMq__ClientName: "video-api"
   RabbitMq__Exchange: "fiapx.events"
   RabbitMq__DeadLetterExchange: "fiapx.dlx"
-  Database__MigrateOnStartup: "false"
+  Database__MigrateOnStartup: "true"

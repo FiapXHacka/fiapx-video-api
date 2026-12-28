@@ -3,5 +3,11 @@ kind: ConfigMap
 metadata:
   name: video-api-config
 data:
+  # Replaced by the deploy workflow with vars.AUTH_ISSUER (the public issuer the API Gateway authorizer validates).
+  Auth__Issuer: "https://api.fiapx.local"
   Auth__MetadataAddress: "http://identity-service.fiapx.svc.cluster.local/.well-known/openid-configuration"
+  # In-cluster discovery runs over plain HTTP; the public side is HTTPS at the API Gateway.
+  Auth__RequireHttpsMetadata: "false"
+  S3__Bucket: "fiapx-videos-dev"
+  S3__Region: "us-east-1"
   OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.observability.svc.cluster.local:4317"
