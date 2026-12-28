@@ -89,7 +89,7 @@ DO $EF$
 BEGIN
     IF NOT EXISTS(SELECT 1 FROM "__EFMigrationsHistory" WHERE "migration_id" = '20261123195325_InitialCreate') THEN
     INSERT INTO "__EFMigrationsHistory" (migration_id, product_version)
-    VALUES ('20261123195325_InitialCreate', '10.0.15');
+    VALUES ('20261123195325_InitialCreate', '10.0.16');
     END IF;
 END $EF$;
 COMMIT;
