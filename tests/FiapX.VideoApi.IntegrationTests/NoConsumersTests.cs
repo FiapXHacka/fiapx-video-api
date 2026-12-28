@@ -85,7 +85,22 @@ public sealed class NoConsumersTests(NoConsumersFixture fixture) : IClassFixture
             time = DateTimeOffset.UtcNow,
             data = new { videoId = Guid.CreateVersion7(), userId = Guid.CreateVersion7(), frameCount = 1, result = new { bucket = "b", key = "k" } },
         });
-        await channel.BasicPublishAsync("fiapx.events", EventTypes.VideoProcessed, mandatory: true, new BasicProperties { Persistent = true }, body, ct);
+        // The queue is declared before it is bound: until the binding exists the broker returns the message (NO_ROUTE)
+        // and enqueues nothing, so retry until it is routed.
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+        while (true)
+        {
+            try
+            {
+                await channel.BasicPublishAsync("fiapx.events", EventTypes.VideoProcessed, mandatory: true, new BasicProperties { Persistent = true }, body, ct);
+                break;
+            }
+            catch (RabbitMQ.Client.Exceptions.PublishReturnException) when (DateTimeOffset.UtcNow < deadline)
+            {
+                await Task.Delay(100, ct);
+            }
+        }
+
         await Task.Delay(TimeSpan.FromSeconds(1), ct);
 
         var after = await channel.QueueDeclarePassiveAsync(RabbitMqTopology.StatusQueue, ct);
