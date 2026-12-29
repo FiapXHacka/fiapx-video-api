@@ -287,6 +287,17 @@ public sealed class VideoTests
     }
 
     [Fact]
+    public void Complete_WithoutResultSize_IsAccepted()
+    {
+        var video = VideoIn(VideoStatus.Processing);
+
+        video.Complete(42, "results/u/v/frames.zip", null, Later).ShouldBeTrue();
+
+        video.Status.ShouldBe(VideoStatus.Completed);
+        video.ResultSizeBytes.ShouldBeNull();
+    }
+
+    [Fact]
     public void Fail_FromProcessing_StoresTheError()
     {
         var video = VideoIn(VideoStatus.Processing);
