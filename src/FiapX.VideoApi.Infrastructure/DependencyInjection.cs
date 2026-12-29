@@ -1,11 +1,17 @@
 using FiapX.VideoApi.Application.Messaging;
+using FiapX.VideoApi.Application.RateLimiting;
+using FiapX.VideoApi.Application.Videos;
 using FiapX.VideoApi.Infrastructure.Messaging;
 using FiapX.VideoApi.Infrastructure.Persistence;
+using FiapX.VideoApi.Infrastructure.RateLimiting;
+using FiapX.VideoApi.Infrastructure.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
+using StackExchange.Redis;
 
 namespace FiapX.VideoApi.Infrastructure;
 
@@ -46,6 +52,9 @@ public static class DependencyInjection
         services.AddHostedService<OutboxRelay>();
         services.AddHostedService<RabbitMqConsumer>();
 
+        AddVideos(services, configuration);
+        AddRateLimiting(services, configuration);
+
         services.AddHealthChecks()
             .AddDbContextCheck<VideoDbContext>("postgres", tags: [ReadyTag])
             // Degraded answers 200: a broker outage must not take every pod out of the load balancer, because the
@@ -53,6 +62,50 @@ public static class DependencyInjection
             .AddCheck<RabbitMqHealthCheck>("rabbitmq", HealthStatus.Degraded, [ReadyTag], TimeSpan.FromSeconds(2));
 
         return services;
+    }
+
+    private static void AddVideos(IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddOptions<S3Options>()
+            .Bind(configuration.GetSection(S3Options.SectionName))
+            .Validate(o => !string.IsNullOrWhiteSpace(o.Bucket), "S3:Bucket is required.")
+            .Validate(o => string.IsNullOrWhiteSpace(o.AccessKey) == string.IsNullOrWhiteSpace(o.SecretKey), "S3:AccessKey and S3:SecretKey go together.")
+            .ValidateOnStart();
+        services.AddOptions<UploadPolicy>()
+            .Bind(configuration.GetSection(UploadPolicy.SectionName))
+            .Validate(o => o.MaxSizeBytes > 0 && o.UrlLifetime > TimeSpan.Zero && o.UrlLifetime <= TimeSpan.FromDays(7), "Invalid Uploads options.")
+            .ValidateOnStart();
+
+        services.AddSingleton<IUploadUrlSigner, S3UploadUrlSigner>();
+        services.AddScoped<IVideoRepository, EfVideoRepository>();
+        services.AddScoped(sp => new CreateVideoHandler(
+            sp.GetRequiredService<IVideoRepository>(),
+            sp.GetRequiredService<IUploadUrlSigner>(),
+            sp.GetRequiredService<IOptions<UploadPolicy>>().Value,
+            sp.GetRequiredService<TimeProvider>()));
+    }
+
+    private static void AddRateLimiting(IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddSingleton<RateLimitMetrics>();
+        services.AddSingleton<IRateLimiter>(sp => new RedisFixedWindowRateLimiter(
+            sp.GetService<IConnectionMultiplexer>(),
+            sp.GetRequiredService<TimeProvider>(),
+            sp.GetRequiredService<RateLimitMetrics>(),
+            sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<RedisFixedWindowRateLimiter>>()));
+
+        var redis = configuration.GetConnectionString("Redis");
+        if (string.IsNullOrWhiteSpace(redis))
+        {
+            return; // no Redis: every limit fails open (and is counted as such)
+        }
+
+        var options = ConfigurationOptions.Parse(redis);
+        options.AbortOnConnectFail = false; // start (and keep serving) while Redis is down; it reconnects in the background
+        options.ConnectTimeout = 2000;
+        options.SyncTimeout = 500; // a slow Redis must not slow down POST /videos: fail open quickly
+        options.AsyncTimeout = 500;
+        services.AddSingleton<IConnectionMultiplexer>(_ => ConnectionMultiplexer.Connect(options));
     }
 
     /// <summary>Applies pending EF Core migrations (enabled with Database:MigrateOnStartup, e.g. in docker-compose).</summary>

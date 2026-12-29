@@ -8,8 +8,13 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
+using Amazon.S3;
+using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Containers;
+using FiapX.VideoApi.Infrastructure.Storage;
 using Testcontainers.PostgreSql;
 using Testcontainers.RabbitMq;
+using Testcontainers.Redis;
 
 namespace FiapX.VideoApi.IntegrationTests.Infrastructure;
 
@@ -28,6 +33,22 @@ public sealed class PlatformFixture : IAsyncLifetime
 
     private readonly RabbitMqContainer _rabbit = new RabbitMqBuilder(TestImages.RabbitMq).Build();
 
+    private readonly RedisContainer _redis = new RedisBuilder(TestImages.Redis).Build();
+
+    // S3-compatible store used by docker-compose (RustFS; MinIO no longer ships community images).
+    private readonly IContainer _s3 = new ContainerBuilder(TestImages.RustFs)
+        .WithEnvironment("RUSTFS_ACCESS_KEY", S3AccessKey)
+        .WithEnvironment("RUSTFS_SECRET_KEY", S3SecretKey)
+        .WithEnvironment("RUSTFS_VOLUMES", "/data")
+        .WithEnvironment("RUSTFS_ADDRESS", ":9000")
+        .WithPortBinding(9000, true)
+        .WithWaitStrategy(Wait.ForUnixContainer().UntilHttpRequestIsSucceeded(r => r.ForPath("/health").ForPort(9000)))
+        .Build();
+
+    public const string S3Bucket = "fiapx-videos-test";
+    private const string S3AccessKey = "fiapx-test";
+    private const string S3SecretKey = "fiapx-test-secret";
+
     public WebApplicationFactory<Program> Factory { get; private set; } = null!;
 
     public FakeIdentity Identity { get; } = new();
@@ -40,9 +61,27 @@ public sealed class PlatformFixture : IAsyncLifetime
 
     public string PostgresConnectionString => _postgres.GetConnectionString();
 
+    public string RedisConnectionString => _redis.GetConnectionString();
+
+    public S3Options S3Options => new()
+    {
+        Bucket = S3Bucket,
+        ServiceUrl = $"http://{_s3.Hostname}:{_s3.GetMappedPublicPort(9000)}",
+        ForcePathStyle = true,
+        AccessKey = S3AccessKey,
+        SecretKey = S3SecretKey,
+    };
+
+    /// <summary>A client of the test bucket, to inspect what the presigned uploads stored.</summary>
+    public AmazonS3Client CreateS3Client() => S3ClientFactory.Create(S3Options, S3Options.ServiceUrl);
+
     public async ValueTask InitializeAsync()
     {
-        await Task.WhenAll(_postgres.StartAsync(), _rabbit.StartAsync());
+        await Task.WhenAll(_postgres.StartAsync(), _rabbit.StartAsync(), _redis.StartAsync(), _s3.StartAsync());
+        using (var s3 = CreateS3Client())
+        {
+            await s3.PutBucketAsync(S3Bucket);
+        }
 
         Factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
@@ -55,6 +94,12 @@ public sealed class PlatformFixture : IAsyncLifetime
             builder.UseSetting("RabbitMq:HandlerRetryDelay", "00:00:00.050");
             builder.UseSetting("Database:MigrateOnStartup", "true");
             builder.UseSetting("Outbox:PollInterval", "00:00:00.200");
+            builder.UseSetting("ConnectionStrings:Redis", _redis.GetConnectionString());
+            builder.UseSetting("S3:Bucket", S3Options.Bucket);
+            builder.UseSetting("S3:ServiceUrl", S3Options.ServiceUrl);
+            builder.UseSetting("S3:ForcePathStyle", "true");
+            builder.UseSetting("S3:AccessKey", S3AccessKey);
+            builder.UseSetting("S3:SecretKey", S3SecretKey);
             builder.ConfigureTestServices(services =>
             {
                 services.AddSingleton(this);
@@ -98,6 +143,8 @@ public sealed class PlatformFixture : IAsyncLifetime
 
         await _rabbit.DisposeAsync();
         await _postgres.DisposeAsync();
+        await _redis.DisposeAsync();
+        await _s3.DisposeAsync();
         Identity.Dispose();
     }
 
@@ -122,6 +169,8 @@ internal static class TestImages
 {
     public const string Postgres = "postgres:17.12-alpine";
     public const string RabbitMq = "rabbitmq:4.2.9-management";
+    public const string Redis = "redis:7.4.12-alpine";
+    public const string RustFs = "rustfs/rustfs:1.0.7";
 }
 
 [CollectionDefinition(Name)]
