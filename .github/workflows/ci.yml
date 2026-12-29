@@ -105,15 +105,16 @@ jobs:
           name: coverage-summary
           path: code-coverage-results.md
 
-      - name: Enforce 80% line coverage
+      - name: Enforce 80% line and branch coverage
         run: |
           python3 - <<'PYEOF'
           import sys, xml.etree.ElementTree as ET
           root = ET.parse("coverage/Cobertura.xml").getroot()
           line, branch = float(root.get("line-rate", 0)) * 100, float(root.get("branch-rate", 0)) * 100
           print(f"Line coverage: {line:.1f}% | Branch coverage: {branch:.1f}%")
-          if line < 80:
-              sys.exit(f"Line coverage {line:.1f}% is below the 80% minimum.")
+          low = [f"{name} {pct:.1f}%" for name, pct in (("line", line), ("branch", branch)) if pct < 80]
+          if low:
+              sys.exit(f"Coverage below the 80% minimum: {', '.join(low)}.")
           PYEOF
 
   # Mutation testing of the domain (Stryker.NET): proves the unit tests actually catch broken business
