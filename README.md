@@ -174,6 +174,15 @@ curl -L -OJ -H "Authorization: Bearer $TOKEN" http://localhost:8080/videos/$VIDE
 
 O `-L` segue o redirect sem reenviar o token para outro host; a assinatura da URL é a autorização.
 
+`GET /videos/{id}/download-url` devolve a mesma URL em JSON, com os mesmos erros:
+
+```json
+{ "url": "https://...", "expiresAt": "2026-12-29T15:05:00+00:00" }
+```
+
+É para o front em outra origem (GitHub Pages): ao seguir o `302` com `fetch`, o navegador manda `Origin: null`, e o CORS
+restrito do bucket recusa.
+
 ### `GET /videos` e `GET /videos/{id}` (#6)
 
 `GET /videos?page=1&pageSize=20&status=PROCESSING` devolve `{ items, page, pageSize, total }`, do mais novo para o mais

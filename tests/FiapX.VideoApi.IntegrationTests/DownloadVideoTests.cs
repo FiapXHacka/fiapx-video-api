@@ -10,7 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace FiapX.VideoApi.IntegrationTests;
 
-/// <summary><c>GET /videos/{id}/download</c>: the redirect is followed to RustFS and the real zip comes back.</summary>
+/// <summary><c>GET /videos/{id}/download</c> and <c>/download-url</c>: the presigned URL is opened on RustFS and the real zip comes back.</summary>
 [Collection(PlatformTests.Name)]
 public sealed class DownloadVideoTests(PlatformFixture fixture)
 {
@@ -49,10 +49,10 @@ public sealed class DownloadVideoTests(PlatformFixture fixture)
         return (userId.ToString("D"), videoId, zip);
     }
 
-    private async Task<HttpResponseMessage> DownloadAsync(string user, Guid videoId)
+    private async Task<HttpResponseMessage> DownloadAsync(string user, Guid videoId, string route = "download")
     {
         using var client = fixture.Factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
-        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri($"/videos/{videoId}/download", UriKind.Relative));
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri($"/videos/{videoId}/{route}", UriKind.Relative));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", fixture.Identity.CreateToken(subject: user));
         return await client.SendAsync(request, Ct);
     }
@@ -81,27 +81,56 @@ public sealed class DownloadVideoTests(PlatformFixture fixture)
         disposition.FileNameStar.ShouldBe("frames-Aula de Ação.zip");
     }
 
+    [Fact]
+    public async Task The_download_url_of_a_completed_video_comes_in_the_body()
+    {
+        var (user, videoId, zip) = await SeedAsync(VideoStatus.Completed);
+
+        using var response = await DownloadAsync(user, videoId, "download-url");
+
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        response.Headers.CacheControl!.NoStore.ShouldBeTrue();
+        var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(Ct)).RootElement;
+        body.GetProperty("expiresAt").GetDateTimeOffset().ShouldBe(DateTimeOffset.UtcNow.AddMinutes(5), TimeSpan.FromSeconds(30));
+
+        using var http = new HttpClient();
+        (await http.GetByteArrayAsync(new Uri(body.GetProperty("url").GetString()!), Ct)).ShouldBe(zip);
+    }
+
     [Theory]
-    [InlineData(VideoStatus.PendingUpload, "PENDING_UPLOAD")]
-    [InlineData(VideoStatus.Uploaded, "UPLOADED")]
-    public async Task Before_completion_it_is_a_conflict_with_the_current_status(VideoStatus status, string expected)
+    [InlineData("download", VideoStatus.PendingUpload, "PENDING_UPLOAD")]
+    [InlineData("download", VideoStatus.Uploaded, "UPLOADED")]
+    [InlineData("download-url", VideoStatus.Uploaded, "UPLOADED")]
+    public async Task Before_completion_it_is_a_conflict_with_the_current_status(string route, VideoStatus status, string expected)
     {
         var (user, videoId, _) = await SeedAsync(status);
 
-        using var response = await DownloadAsync(user, videoId);
+        using var response = await DownloadAsync(user, videoId, route);
 
         response.StatusCode.ShouldBe(HttpStatusCode.Conflict);
         var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(Ct)).RootElement;
         body.GetProperty("status").GetString().ShouldBe(expected);
     }
 
-    [Fact]
-    public async Task Another_users_video_is_not_found()
+    [Theory]
+    [InlineData("download")]
+    [InlineData("download-url")]
+    public async Task Another_users_video_is_not_found(string route)
     {
         var (_, videoId, _) = await SeedAsync(VideoStatus.Completed);
 
-        using var response = await DownloadAsync(Guid.CreateVersion7().ToString("D"), videoId);
+        using var response = await DownloadAsync(Guid.CreateVersion7().ToString("D"), videoId, route);
 
         response.StatusCode.ShouldBe(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task The_download_url_requires_a_token()
+    {
+        using var client = fixture.Factory.CreateClient();
+
+        using var response = await client.GetAsync(new Uri($"/videos/{Guid.CreateVersion7()}/download-url", UriKind.Relative), Ct);
+
+        response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
     }
 }
