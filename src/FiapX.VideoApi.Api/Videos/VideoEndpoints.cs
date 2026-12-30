@@ -1,11 +1,14 @@
 using FiapX.VideoApi.Application.RateLimiting;
 using FiapX.VideoApi.Application.Videos;
+using FiapX.VideoApi.Infrastructure.Persistence;
 
 namespace FiapX.VideoApi.Api.Videos;
 
 internal sealed record CreateVideoRequest(string? FileName, string? ContentType, long? SizeBytes);
 
 internal sealed record CreateVideoResponse(Guid VideoId, Uri UploadUrl, DateTimeOffset ExpiresAt);
+
+internal sealed record UploadCompletedResponse(Guid VideoId, string Status);
 
 /// <summary>Limits of the video endpoints (ADR-0010: <c>POST /videos</c> 30/min per user).</summary>
 internal sealed class VideoRateLimits
@@ -39,6 +42,8 @@ internal static class VideoEndpoints
         videos.MapPost("/", CreateAsync)
             .AddEndpointFilter(RateLimitCreate)
             .WithName("CreateVideo");
+        videos.MapPost("/{id:guid}/upload-complete", CompleteUploadAsync)
+            .WithName("CompleteUpload");
         return endpoints;
     }
 
@@ -65,6 +70,35 @@ internal static class VideoEndpoints
         }
 
         return Results.Created($"/videos/{video.VideoId}", new CreateVideoResponse(video.VideoId, video.UploadUrl, video.ExpiresAt));
+    }
+
+    /// <summary>
+    /// <c>POST /videos/{id}/upload-complete</c>: <c>202</c> once the object is in the bucket with the declared size; the
+    /// video is queued for processing through the outbox (ADR-0007), so a broker outage does not fail this call.
+    /// </summary>
+    private static async Task<IResult> CompleteUploadAsync(
+        Guid id,
+        HttpContext context,
+        CompleteUploadHandler handler,
+        CancellationToken cancellationToken)
+    {
+        if (context.User.UserId() is not { } userId)
+        {
+            return Results.Unauthorized();
+        }
+
+        var result = await handler.HandleAsync(new CompleteUploadCommand(userId, id), cancellationToken);
+        return result.Outcome switch
+        {
+            CompleteUploadOutcome.Accepted => Results.Accepted(
+                $"/videos/{id}", new UploadCompletedResponse(id, VideoStatusText.Of(result.Status!.Value))),
+            CompleteUploadOutcome.NotFound => Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "Vídeo não encontrado"),
+            CompleteUploadOutcome.ObjectMissing => Results.Problem(
+                statusCode: StatusCodes.Status409Conflict, title: "Upload não encontrado", detail: result.Detail),
+            CompleteUploadOutcome.ObjectMismatch => Results.Problem(
+                statusCode: StatusCodes.Status409Conflict, title: "Upload diferente do declarado", detail: result.Detail),
+            _ => Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Upload expirado", detail: result.Detail),
+        };
     }
 
     private static async ValueTask<object?> RateLimitCreate(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
