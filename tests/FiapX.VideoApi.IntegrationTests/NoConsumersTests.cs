@@ -86,7 +86,22 @@ public sealed class NoConsumersTests(NoConsumersFixture fixture) : IClassFixture
             time = DateTimeOffset.UtcNow,
             data = new { videoId = Guid.CreateVersion7(), userId = Guid.CreateVersion7(), frameCount = 1, result = new { bucket = "b", key = "k" } },
         });
-        await channel.BasicPublishAsync("fiapx.events", EventTypes.VideoProcessed, mandatory: true, new BasicProperties { Persistent = true }, body, ct);
+        // The queue may exist a moment before its binding: until then a mandatory publish comes back NO_ROUTE
+        // (nothing was enqueued), so retry until it is routed.
+        await Eventually.ReturnsAsync(
+            async () =>
+            {
+                try
+                {
+                    await channel.BasicPublishAsync("fiapx.events", EventTypes.VideoProcessed, mandatory: true, new BasicProperties { Persistent = true }, body, ct);
+                    return true;
+                }
+                catch (RabbitMQ.Client.Exceptions.PublishReturnException)
+                {
+                    return false;
+                }
+            },
+            routed => routed);
         await Task.Delay(TimeSpan.FromSeconds(1), ct);
 
         var after = await channel.QueueDeclarePassiveAsync(RabbitMqTopology.StatusQueue, ct);

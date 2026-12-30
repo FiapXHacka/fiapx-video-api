@@ -6,4 +6,18 @@ namespace FiapX.VideoApi.Infrastructure.Persistence;
 public static class VideoStatusText
 {
     public static string Of(VideoStatus status) => VideoStatusConverter.ToDatabase(status);
+
+    public static bool TryParse(string text, out VideoStatus status)
+    {
+        try
+        {
+            status = VideoStatusConverter.FromDatabase(text);
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            status = default;
+            return false;
+        }
+    }
 }

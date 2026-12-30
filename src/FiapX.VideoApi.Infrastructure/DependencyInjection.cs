@@ -1,6 +1,7 @@
 using FiapX.VideoApi.Application.Messaging;
 using FiapX.VideoApi.Application.RateLimiting;
 using FiapX.VideoApi.Application.Videos;
+using FiapX.VideoApi.Infrastructure.Caching;
 using FiapX.VideoApi.Infrastructure.Messaging;
 using FiapX.VideoApi.Infrastructure.Persistence;
 using FiapX.VideoApi.Infrastructure.RateLimiting;
@@ -29,9 +30,12 @@ public static class DependencyInjection
             throw new InvalidOperationException("ConnectionStrings:Postgres is not configured.");
         }
 
-        services.AddDbContext<VideoDbContext>(options => options
+        services.AddDbContext<VideoDbContext>((sp, options) => options
             .UseNpgsql(connectionString)
-            .UseSnakeCaseNamingConvention());
+            .UseSnakeCaseNamingConvention()
+            .AddInterceptors(
+                sp.GetRequiredService<VideoListCacheSaveInterceptor>(),
+                sp.GetRequiredService<VideoListCacheTransactionInterceptor>()));
 
         services.AddOptions<RabbitMqOptions>()
             .Bind(configuration.GetSection(RabbitMqOptions.SectionName))
@@ -53,6 +57,7 @@ public static class DependencyInjection
         services.AddHostedService<RabbitMqConsumer>();
 
         AddVideos(services, configuration);
+        AddVideoListCache(services, configuration);
         AddRateLimiting(services, configuration);
 
         services.AddHealthChecks()
@@ -102,6 +107,25 @@ public static class DependencyInjection
             sp.GetRequiredService<IOutbox>(),
             sp.GetRequiredService<IOptions<UploadPolicy>>().Value,
             sp.GetRequiredService<TimeProvider>()));
+    }
+
+    private static void AddVideoListCache(IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddOptions<CacheOptions>()
+            .Bind(configuration.GetSection(CacheOptions.SectionName))
+            .Validate(o => o.VideoListTtl > TimeSpan.Zero && o.VideoListTtl < TimeSpan.FromHours(1), "Cache:VideoListTtl must be between 0 and 1 h.")
+            .ValidateOnStart();
+        services.AddSingleton<CacheMetrics>();
+        services.AddSingleton<IVideoListCache>(sp => new RedisVideoListCache(
+            sp.GetService<IConnectionMultiplexer>(),
+            sp.GetRequiredService<IOptions<CacheOptions>>().Value,
+            sp.GetRequiredService<CacheMetrics>(),
+            sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<RedisVideoListCache>>()));
+        services.AddSingleton<VideoListCacheInvalidation>();
+        services.AddSingleton<VideoListCacheSaveInterceptor>();
+        services.AddSingleton<VideoListCacheTransactionInterceptor>();
+        services.AddScoped<IVideoReader, EfVideoReader>();
+        services.AddScoped<ListVideosHandler>();
     }
 
     private static void AddRateLimiting(IServiceCollection services, IConfiguration configuration)

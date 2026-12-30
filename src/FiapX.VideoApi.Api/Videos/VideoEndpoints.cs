@@ -10,6 +10,17 @@ internal sealed record CreateVideoResponse(Guid VideoId, Uri UploadUrl, DateTime
 
 internal sealed record UploadCompletedResponse(Guid VideoId, string Status);
 
+internal sealed record VideoSummaryResponse(
+    Guid Id, string FileName, string Status, int? FrameCount, string? ErrorCode, string? ErrorMessage,
+    DateTimeOffset CreatedAt, DateTimeOffset? CompletedAt);
+
+internal sealed record VideoPageResponse(IReadOnlyList<VideoSummaryResponse> Items, int Page, int PageSize, int Total);
+
+internal sealed record VideoDetailResponse(
+    Guid Id, string FileName, string ContentType, long SizeBytes, string Status, int? FrameCount, long? ResultSizeBytes,
+    string? ErrorCode, string? ErrorMessage, DateTimeOffset CreatedAt, DateTimeOffset? UploadedAt,
+    DateTimeOffset? ProcessingStartedAt, DateTimeOffset? FinishedAt, string? DownloadUrl);
+
 /// <summary>Limits of the video endpoints (ADR-0010: <c>POST /videos</c> 30/min per user).</summary>
 internal sealed class VideoRateLimits
 {
@@ -39,6 +50,8 @@ internal static class VideoEndpoints
     public static IEndpointRouteBuilder MapVideos(this IEndpointRouteBuilder endpoints)
     {
         var videos = endpoints.MapGroup("/videos");
+        videos.MapGet("/", ListAsync).WithName("ListVideos");
+        videos.MapGet("/{id:guid}", GetAsync).WithName("GetVideo");
         videos.MapPost("/", CreateAsync)
             .AddEndpointFilter(RateLimitCreate)
             .WithName("CreateVideo");
@@ -101,6 +114,71 @@ internal static class VideoEndpoints
                 statusCode: StatusCodes.Status409Conflict, title: "Upload diferente do declarado", detail: result.Detail),
             _ => Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Upload expirado", detail: result.Detail),
         };
+    }
+
+    /// <summary>
+    /// <c>GET /videos?page=1&amp;pageSize=20&amp;status=PROCESSING</c>: the caller's videos, newest first (RF-04), served from
+    /// the Redis cache when possible (ADR-0010).
+    /// </summary>
+    private static async Task<IResult> ListAsync(
+        HttpContext context,
+        ListVideosHandler handler,
+        CancellationToken cancellationToken,
+        int page = 1,
+        int pageSize = ListVideosHandler.DefaultPageSize,
+        string? status = null)
+    {
+        if (context.User.UserId() is not { } userId)
+        {
+            return Results.Unauthorized();
+        }
+
+        var errors = ListVideosHandler.Validate(page, pageSize);
+        Domain.Videos.VideoStatus? filter = null;
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            if (VideoStatusText.TryParse(status.Trim().ToUpperInvariant(), out var parsed))
+            {
+                filter = parsed;
+            }
+            else
+            {
+                errors["status"] = ["Status inválido. Use PENDING_UPLOAD, UPLOADED, PROCESSING, COMPLETED, FAILED ou EXPIRED."];
+            }
+        }
+
+        if (errors.Count > 0)
+        {
+            return Results.ValidationProblem(errors);
+        }
+
+        var result = await handler.HandleAsync(new VideoListQuery(userId, page, pageSize, filter), cancellationToken);
+        return Results.Ok(new VideoPageResponse(
+            [.. result.Items.Select(v => new VideoSummaryResponse(
+                v.Id, v.FileName, VideoStatusText.Of(v.Status), v.FrameCount, v.ErrorCode, v.ErrorMessage, v.CreatedAt,
+                v.Status == Domain.Videos.VideoStatus.Completed ? v.FinishedAt : null))],
+            result.Page,
+            result.PageSize,
+            result.Total));
+    }
+
+    /// <summary><c>GET /videos/{id}</c>: detail of one of the caller's videos; someone else's is a <c>404</c>.</summary>
+    private static async Task<IResult> GetAsync(Guid id, HttpContext context, IVideoReader reader, CancellationToken cancellationToken)
+    {
+        if (context.User.UserId() is not { } userId)
+        {
+            return Results.Unauthorized();
+        }
+
+        if (await reader.GetAsync(userId, id, cancellationToken) is not { } v)
+        {
+            return Results.Problem(statusCode: StatusCodes.Status404NotFound, title: "Vídeo não encontrado");
+        }
+
+        return Results.Ok(new VideoDetailResponse(
+            v.Id, v.FileName, v.ContentType, v.SizeBytes, VideoStatusText.Of(v.Status), v.FrameCount, v.ResultSizeBytes,
+            v.ErrorCode, v.ErrorMessage, v.CreatedAt, v.UploadedAt, v.ProcessingStartedAt, v.FinishedAt,
+            v.Status == Domain.Videos.VideoStatus.Completed ? $"/videos/{v.Id}/download" : null));
     }
 
     /// <summary>
