@@ -7,6 +7,7 @@ using FiapX.VideoApi.Infrastructure.Persistence;
 using FiapX.VideoApi.Infrastructure.RateLimiting;
 using FiapX.VideoApi.Infrastructure.Reconciliation;
 using FiapX.VideoApi.Infrastructure.Storage;
+using FiapX.VideoApi.Infrastructure.Videos;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -56,6 +57,11 @@ public static class DependencyInjection
         services.AddSingleton<MessageDispatcher>();
         services.AddHostedService<OutboxRelay>();
         services.AddHostedService<RabbitMqConsumer>();
+
+        // video-api owns the status: the worker's events move the video forward (issue #5).
+        services.AddIntegrationEventConsumer<VideoProcessingStartedData, VideoProcessingEvents>(EventTypes.VideoProcessingStarted);
+        services.AddIntegrationEventConsumer<VideoProcessedData, VideoProcessingEvents>(EventTypes.VideoProcessed);
+        services.AddIntegrationEventConsumer<VideoProcessingFailedData, VideoProcessingEvents>(EventTypes.VideoProcessingFailed);
 
         AddVideos(services, configuration);
         AddVideoListCache(services, configuration);

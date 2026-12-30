@@ -21,6 +21,8 @@ internal sealed record VideoDetailResponse(
     string? ErrorCode, string? ErrorMessage, DateTimeOffset CreatedAt, DateTimeOffset? UploadedAt,
     DateTimeOffset? ProcessingStartedAt, DateTimeOffset? FinishedAt, string? DownloadUrl);
 
+internal sealed record DownloadUrlResponse(Uri Url, DateTimeOffset ExpiresAt);
+
 /// <summary>Limits of the video endpoints (ADR-0010: <c>POST /videos</c> 30/min per user).</summary>
 internal sealed class VideoRateLimits
 {
@@ -59,6 +61,8 @@ internal static class VideoEndpoints
             .WithName("CompleteUpload");
         videos.MapGet("/{id:guid}/download", DownloadAsync)
             .WithName("DownloadVideo");
+        videos.MapGet("/{id:guid}/download-url", GetDownloadUrlAsync)
+            .WithName("GetDownloadUrl");
         return endpoints;
     }
 
@@ -185,10 +189,30 @@ internal static class VideoEndpoints
     /// <c>GET /videos/{id}/download</c>: <c>302</c> to a presigned GET of the zip (5 min); the bytes go straight from the
     /// object store to the client (ADR-0008). Not COMPLETED → <c>409</c> with the current status.
     /// </summary>
-    private static async Task<IResult> DownloadAsync(
+    private static Task<IResult> DownloadAsync(
         Guid id,
         HttpContext context,
         DownloadVideoHandler handler,
+        CancellationToken cancellationToken) =>
+        SignDownloadAsync(id, context, handler, result => Results.Redirect(result.Url!.ToString()), cancellationToken);
+
+    /// <summary>
+    /// <c>GET /videos/{id}/download-url</c>: the same presigned URL in a JSON body, for browsers on another origin. Following
+    /// the <c>302</c> with fetch makes them send <c>Origin: null</c>, which the CORS rule of the bucket refuses.
+    /// </summary>
+    private static Task<IResult> GetDownloadUrlAsync(
+        Guid id,
+        HttpContext context,
+        DownloadVideoHandler handler,
+        CancellationToken cancellationToken) =>
+        SignDownloadAsync(
+            id, context, handler, result => Results.Ok(new DownloadUrlResponse(result.Url!, result.ExpiresAt!.Value)), cancellationToken);
+
+    private static async Task<IResult> SignDownloadAsync(
+        Guid id,
+        HttpContext context,
+        DownloadVideoHandler handler,
+        Func<DownloadVideoResult, IResult> ready,
         CancellationToken cancellationToken)
     {
         if (context.User.UserId() is not { } userId)
@@ -200,8 +224,8 @@ internal static class VideoEndpoints
         switch (result.Outcome)
         {
             case DownloadVideoOutcome.Ready:
-                context.Response.Headers.CacheControl = "no-store"; // the URL expires; never reuse a cached redirect
-                return Results.Redirect(result.Url!.ToString());
+                context.Response.Headers.CacheControl = "no-store"; // the URL expires; never reuse a cached response
+                return ready(result);
             case DownloadVideoOutcome.NotReady:
                 var status = VideoStatusText.Of(result.Status!.Value);
                 return Results.Problem(

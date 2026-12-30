@@ -4,13 +4,15 @@ using FiapX.VideoApi.Infrastructure.Messaging;
 using FiapX.VideoApi.IntegrationTests.Infrastructure;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using RabbitMQ.Client;
 using Testcontainers.PostgreSql;
 using Testcontainers.RabbitMq;
 
 namespace FiapX.VideoApi.IntegrationTests;
 
-/// <summary>Host with no event consumers registered (the scaffold as deployed), on its own broker and database.</summary>
+/// <summary>Host with every event consumer removed, on its own broker and database: the queue still exists and keeps the events.</summary>
 public sealed class NoConsumersFixture : IAsyncLifetime
 {
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder(TestImages.Postgres).WithDatabase("video_db").Build();
@@ -31,6 +33,8 @@ public sealed class NoConsumersFixture : IAsyncLifetime
             builder.UseSetting("Auth:RequireHttpsMetadata", "false");
             builder.UseSetting("Database:MigrateOnStartup", "true");
             builder.UseSetting("S3:Bucket", "fiapx-videos-test"); // required at startup; signing never calls S3
+            // The application registers its event consumers: take them out to run the host as if it had none.
+            builder.ConfigureTestServices(services => services.RemoveAll<IntegrationEventRegistration>());
         });
         _ = Factory.Server;
     }
