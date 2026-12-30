@@ -73,7 +73,7 @@ public static class DependencyInjection
             .ValidateOnStart();
         services.AddOptions<UploadPolicy>()
             .Bind(configuration.GetSection(UploadPolicy.SectionName))
-            .Validate(o => o.MaxSizeBytes > 0 && o.UrlLifetime > TimeSpan.Zero && o.UrlLifetime <= TimeSpan.FromDays(7), "Invalid Uploads options.")
+            .Validate(o => o.MaxSizeBytes > 0 && o.UrlLifetime > TimeSpan.Zero && o.UrlLifetime <= TimeSpan.FromDays(7) && o.FramesPerSecond > 0, "Invalid Uploads options.")
             .ValidateOnStart();
 
         services.AddSingleton<IUploadUrlSigner, S3UploadUrlSigner>();
@@ -81,6 +81,13 @@ public static class DependencyInjection
         services.AddScoped(sp => new CreateVideoHandler(
             sp.GetRequiredService<IVideoRepository>(),
             sp.GetRequiredService<IUploadUrlSigner>(),
+            sp.GetRequiredService<IOptions<UploadPolicy>>().Value,
+            sp.GetRequiredService<TimeProvider>()));
+        services.AddSingleton<IObjectStore, S3ObjectStore>();
+        services.AddScoped(sp => new CompleteUploadHandler(
+            sp.GetRequiredService<IVideoRepository>(),
+            sp.GetRequiredService<IObjectStore>(),
+            sp.GetRequiredService<IOutbox>(),
             sp.GetRequiredService<IOptions<UploadPolicy>>().Value,
             sp.GetRequiredService<TimeProvider>()));
     }
