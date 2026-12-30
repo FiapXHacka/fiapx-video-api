@@ -10,3 +10,6 @@ TestResults/
 coverage*.xml
 .sonarqube/
 StrykerOutput/
+
+# Merged coverage report (CI)
+coverage/
