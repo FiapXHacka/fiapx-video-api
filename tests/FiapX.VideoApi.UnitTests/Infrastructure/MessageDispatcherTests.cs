@@ -91,6 +91,15 @@ public sealed class MessageDispatcherTests
     }
 
     [Fact]
+    public void The_last_consumer_registered_for_a_type_wins()
+    {
+        // A test host registers its own consumer after the application's: building the dispatcher must not fail.
+        var dispatcher = CreateDispatcher(EventTypes.VideoProcessed, EventTypes.VideoProcessed);
+
+        dispatcher.HasHandlers.ShouldBeTrue();
+    }
+
+    [Fact]
     public void Registering_a_consumer_requires_an_event_type()
     {
         Should.Throw<ArgumentException>(() =>

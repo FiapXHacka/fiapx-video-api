@@ -8,10 +8,14 @@ using Microsoft.Extensions.Options;
 namespace FiapX.VideoApi.Infrastructure.Storage;
 
 /// <summary>
-/// Presigned PUT (SigV4) with <c>Content-Type</c> and <c>Content-Length</c> among the signed headers, so the object store
-/// refuses an upload of another type or size than the one declared in <c>POST /videos</c> (ADR-0008).
+/// Presigned URLs for the client (ADR-0008), written with the public endpoint:
+/// <list type="bullet">
+/// <item>PUT (SigV4) with <c>Content-Type</c> and <c>Content-Length</c> among the signed headers, so the object store
+/// refuses an upload of another type or size than the one declared in <c>POST /videos</c>.</item>
+/// <item>GET of the zip with <c>response-content-disposition</c>, so the browser saves it with a meaningful name.</item>
+/// </list>
 /// </summary>
-internal sealed class S3UploadUrlSigner : IUploadUrlSigner, IDisposable
+internal sealed class S3UploadUrlSigner : IUploadUrlSigner, IDownloadUrlSigner, IDisposable
 {
     private readonly AmazonS3Client _client;
     private readonly string _bucket;
@@ -41,6 +45,27 @@ internal sealed class S3UploadUrlSigner : IUploadUrlSigner, IDisposable
         };
         request.Headers.ContentLength = sizeBytes;
         return new Uri(_client.GetPreSignedURL(request));
+    }
+
+    public Uri SignDownload(string key, string downloadFileName, DateTimeOffset expiresAt)
+    {
+        var request = new GetPreSignedUrlRequest
+        {
+            BucketName = _bucket,
+            Key = key,
+            Verb = HttpVerb.GET,
+            Expires = expiresAt.UtcDateTime,
+            Protocol = _protocol,
+        };
+        request.ResponseHeaderOverrides.ContentDisposition = ContentDisposition(downloadFileName);
+        return new Uri(_client.GetPreSignedURL(request));
+    }
+
+    /// <summary>RFC 6266: an ASCII fallback plus the UTF-8 name (accents, spaces) in <c>filename*</c>.</summary>
+    internal static string ContentDisposition(string fileName)
+    {
+        var ascii = new string(fileName.Select(c => c is >= ' ' and <= '~' and not '"' and not '\\' ? c : '_').ToArray());
+        return $"attachment; filename=\"{ascii}\"; filename*=UTF-8''{Uri.EscapeDataString(fileName)}";
     }
 
     public void Dispose() => _client.Dispose();

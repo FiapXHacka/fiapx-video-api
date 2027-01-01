@@ -46,7 +46,12 @@ internal sealed partial class MessageDispatcher
         _scopeFactory = scopeFactory;
         _timeProvider = timeProvider;
         _logger = logger;
-        _registrations = registrations.ToDictionary(r => r.EventType, StringComparer.Ordinal);
+        // The last registration of a type wins, so a test host can replace a consumer the application registered.
+        _registrations = new Dictionary<string, IntegrationEventRegistration>(StringComparer.Ordinal);
+        foreach (var registration in registrations)
+        {
+            _registrations[registration.EventType] = registration;
+        }
     }
 
     public bool HasHandlers => _registrations.Count > 0;

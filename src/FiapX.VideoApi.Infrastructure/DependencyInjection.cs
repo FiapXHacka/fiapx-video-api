@@ -1,10 +1,13 @@
 using FiapX.VideoApi.Application.Messaging;
 using FiapX.VideoApi.Application.RateLimiting;
 using FiapX.VideoApi.Application.Videos;
+using FiapX.VideoApi.Infrastructure.Caching;
 using FiapX.VideoApi.Infrastructure.Messaging;
 using FiapX.VideoApi.Infrastructure.Persistence;
 using FiapX.VideoApi.Infrastructure.RateLimiting;
+using FiapX.VideoApi.Infrastructure.Reconciliation;
 using FiapX.VideoApi.Infrastructure.Storage;
+using FiapX.VideoApi.Infrastructure.Videos;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -29,9 +32,12 @@ public static class DependencyInjection
             throw new InvalidOperationException("ConnectionStrings:Postgres is not configured.");
         }
 
-        services.AddDbContext<VideoDbContext>(options => options
+        services.AddDbContext<VideoDbContext>((sp, options) => options
             .UseNpgsql(connectionString)
-            .UseSnakeCaseNamingConvention());
+            .UseSnakeCaseNamingConvention()
+            .AddInterceptors(
+                sp.GetRequiredService<VideoListCacheSaveInterceptor>(),
+                sp.GetRequiredService<VideoListCacheTransactionInterceptor>()));
 
         services.AddOptions<RabbitMqOptions>()
             .Bind(configuration.GetSection(RabbitMqOptions.SectionName))
@@ -52,8 +58,15 @@ public static class DependencyInjection
         services.AddHostedService<OutboxRelay>();
         services.AddHostedService<RabbitMqConsumer>();
 
+        // video-api owns the status: the worker's events move the video forward (issue #5).
+        services.AddIntegrationEventConsumer<VideoProcessingStartedData, VideoProcessingEvents>(EventTypes.VideoProcessingStarted);
+        services.AddIntegrationEventConsumer<VideoProcessedData, VideoProcessingEvents>(EventTypes.VideoProcessed);
+        services.AddIntegrationEventConsumer<VideoProcessingFailedData, VideoProcessingEvents>(EventTypes.VideoProcessingFailed);
+
         AddVideos(services, configuration);
+        AddVideoListCache(services, configuration);
         AddRateLimiting(services, configuration);
+        AddReconciliation(services, configuration);
 
         services.AddHealthChecks()
             .AddDbContextCheck<VideoDbContext>("postgres", tags: [ReadyTag])
@@ -76,7 +89,14 @@ public static class DependencyInjection
             .Validate(o => o.MaxSizeBytes > 0 && o.UrlLifetime > TimeSpan.Zero && o.UrlLifetime <= TimeSpan.FromDays(7) && o.FramesPerSecond > 0, "Invalid Uploads options.")
             .ValidateOnStart();
 
-        services.AddSingleton<IUploadUrlSigner, S3UploadUrlSigner>();
+        services.AddOptions<DownloadPolicy>()
+            .Bind(configuration.GetSection(DownloadPolicy.SectionName))
+            .Validate(o => o.UrlLifetime > TimeSpan.Zero && o.UrlLifetime <= TimeSpan.FromDays(7), "Invalid Downloads options.")
+            .ValidateOnStart();
+
+        services.AddSingleton<S3UploadUrlSigner>();
+        services.AddSingleton<IUploadUrlSigner>(sp => sp.GetRequiredService<S3UploadUrlSigner>());
+        services.AddSingleton<IDownloadUrlSigner>(sp => sp.GetRequiredService<S3UploadUrlSigner>());
         services.AddScoped<IVideoRepository, EfVideoRepository>();
         services.AddScoped(sp => new CreateVideoHandler(
             sp.GetRequiredService<IVideoRepository>(),
@@ -84,12 +104,52 @@ public static class DependencyInjection
             sp.GetRequiredService<IOptions<UploadPolicy>>().Value,
             sp.GetRequiredService<TimeProvider>()));
         services.AddSingleton<IObjectStore, S3ObjectStore>();
+        services.AddScoped(sp => new DownloadVideoHandler(
+            sp.GetRequiredService<IVideoRepository>(),
+            sp.GetRequiredService<IDownloadUrlSigner>(),
+            sp.GetRequiredService<IOptions<DownloadPolicy>>().Value,
+            sp.GetRequiredService<TimeProvider>()));
         services.AddScoped(sp => new CompleteUploadHandler(
             sp.GetRequiredService<IVideoRepository>(),
             sp.GetRequiredService<IObjectStore>(),
             sp.GetRequiredService<IOutbox>(),
             sp.GetRequiredService<IOptions<UploadPolicy>>().Value,
             sp.GetRequiredService<TimeProvider>()));
+    }
+
+    private static void AddVideoListCache(IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddOptions<CacheOptions>()
+            .Bind(configuration.GetSection(CacheOptions.SectionName))
+            .Validate(o => o.VideoListTtl > TimeSpan.Zero && o.VideoListTtl < TimeSpan.FromHours(1), "Cache:VideoListTtl must be between 0 and 1 h.")
+            .ValidateOnStart();
+        services.AddSingleton<CacheMetrics>();
+        services.AddSingleton<IVideoListCache>(sp => new RedisVideoListCache(
+            sp.GetService<IConnectionMultiplexer>(),
+            sp.GetRequiredService<IOptions<CacheOptions>>().Value,
+            sp.GetRequiredService<CacheMetrics>(),
+            sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<RedisVideoListCache>>()));
+        services.AddSingleton<VideoListCacheInvalidation>();
+        services.AddSingleton<VideoListCacheSaveInterceptor>();
+        services.AddSingleton<VideoListCacheTransactionInterceptor>();
+        services.AddScoped<IVideoReader, EfVideoReader>();
+        services.AddScoped<ListVideosHandler>();
+    }
+
+    private static void AddReconciliation(IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddOptions<ReconciliationPolicy>()
+            .Bind(configuration.GetSection(ReconciliationPolicy.SectionName))
+            .ValidateDataAnnotations()
+            .Validate(o => o.Interval > TimeSpan.Zero && o.MessageRetention >= TimeSpan.FromDays(1), "Reconciliation:Interval must be positive and MessageRetention at least 1 day.")
+            // Each timeout must outlast the step before it (ADR-0007 time budget), or the reconciler fails videos on time.
+            .Validate<IOptions<UploadPolicy>>((o, uploads) => o.PendingUploadTimeout > uploads.Value.UrlLifetime, "Reconciliation:PendingUploadTimeout must be longer than Uploads:UrlLifetime.")
+            .Validate(o => o.ProcessingTimeout > TimeSpan.FromMinutes(40), "Reconciliation:ProcessingTimeout must be longer than the 40 min x-consumer-timeout of the worker queue.")
+            .Validate(o => o.UploadedTimeout >= o.ProcessingTimeout, "Reconciliation:UploadedTimeout must not be shorter than ProcessingTimeout.")
+            .ValidateOnStart();
+        services.AddSingleton<ReconciliationMetrics>();
+        services.AddScoped<VideoReconciliationProcessor>();
+        services.AddHostedService<VideoReconciler>();
     }
 
     private static void AddRateLimiting(IServiceCollection services, IConfiguration configuration)
