@@ -21,9 +21,9 @@ cliente ── JWT ──▶ API Gateway ──▶ video-api (este repo) ──�
 
 | Pronto | Próximas issues |
 |---|---|
-| Clean Architecture (Domain, Application, Infrastructure, Api) | #5 handlers dos eventos de processamento |
+| Clean Architecture (Domain, Application, Infrastructure, Api) | |
 | EF Core 10 + Npgsql, migration inicial = [`db/schema.sql`](db/schema.sql) | |
-| Outbox transacional + relay com publisher confirms | #8 reconciliação |
+| Outbox transacional + relay com publisher confirms | |
 | Consumer com ack manual, inbox e DLQ | #9 manifests Kubernetes e deploy |
 | Validação de JWT RS256 do identity-service | |
 | `/health/live`, `/health/ready`, OpenTelemetry (OTLP), logs JSON | |
@@ -32,6 +32,8 @@ cliente ── JWT ──▶ API Gateway ──▶ video-api (este repo) ──�
 | #4 `POST /videos/{id}/upload-complete` + `video.uploaded` (outbox) | |
 | #7 `GET /videos/{id}/download` (URL pré-assinada) | |
 | #6 `GET /videos` (cache Redis) e `GET /videos/{id}` | |
+| #8 job de reconciliação e limpeza de outbox/inbox | |
+| #5 status a partir dos eventos do worker | |
 
 ## Estrutura
 
@@ -51,7 +53,8 @@ tests/FiapX.VideoApi.IntegrationTests   Testcontainers: PostgreSQL 17 + RabbitMQ
   `mandatory`: sem fila vinculada, a mensagem continua na outbox, em vez de ser descartada.
 - **Consumir:** `services.AddIntegrationEventConsumer<VideoProcessedData, Consumer>("video.processed")`. A fila
   `video-api.video-status`, a DLQ e os bindings são declarados ao subir. O `BasicConsume` só acontece se houver
-  pelo menos um consumer registrado; sem consumer, as mensagens esperam na fila durável.
+  pelo menos um consumer registrado; sem consumer, as mensagens esperam na fila durável. Se o mesmo tipo for registrado
+  duas vezes, vale o último (é assim que os testes trocam um consumer da aplicação).
 
 | Situação | Ação |
 |---|---|
@@ -96,6 +99,9 @@ Chaves canônicas, iguais nos três serviços .NET. Credenciais só por variáve
 | `Downloads__UrlLifetime` | `00:05:00` | Validade da URL de download (ADR-0008) |
 | `Cache__VideoListTtl` | `00:00:30` | TTL das páginas da listagem (ADR-0010) |
 | `RateLimiting__CreateVideo__PermitLimit` / `Window` | `30` / `00:01:00` | ADR-0010 |
+| `Reconciliation__Interval` | `00:05:00` | Intervalo do job de reconciliação (#8) |
+| `Reconciliation__PendingUploadTimeout` / `UploadedTimeout` / `ProcessingTimeout` | `01:00:00` / `06:00:00` / `00:45:00` | Orçamento de tempo do ADR-0007 |
+| `Reconciliation__MessageRetention` / `BatchSize` | `7.00:00:00` / `100` | Retenção de outbox/inbox; vídeos por transação |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` | `http://otel-lgtm:4317` / `video-api` | Sem endpoint, nada é exportado |
 
 `GET /me` devolve `sub`, `email` e `name` do token: serve para conferir que um token do identity-service é aceito aqui.
@@ -168,6 +174,15 @@ curl -L -OJ -H "Authorization: Bearer $TOKEN" http://localhost:8080/videos/$VIDE
 
 O `-L` segue o redirect sem reenviar o token para outro host; a assinatura da URL é a autorização.
 
+`GET /videos/{id}/download-url` devolve a mesma URL em JSON, com os mesmos erros:
+
+```json
+{ "url": "https://...", "expiresAt": "2026-12-29T15:05:00+00:00" }
+```
+
+É para o front em outra origem (GitHub Pages): ao seguir o `302` com `fetch`, o navegador manda `Origin: null`, e o CORS
+restrito do bucket recusa.
+
 ### `GET /videos` e `GET /videos/{id}` (#6)
 
 `GET /videos?page=1&pageSize=20&status=PROCESSING` devolve `{ items, page, pageSize, total }`, do mais novo para o mais
@@ -181,9 +196,51 @@ de 1 a 50, e `status` é opcional. `GET /videos/{id}` traz o detalhe, com `downl
   índice e não tem a corrida do "apagar": uma leitura do banco feita antes do commit grava a página na geração antiga.
 - **Invalidação depois do commit, para qualquer escrita:** um interceptor do EF Core coleta os usuários dos vídeos
   inseridos ou alterados e invalida logo depois do `SaveChanges`, ou no commit quando há transação explícita (os
-  consumers de eventos rodam numa, com a inbox). Rollback descarta. Criar, confirmar e os handlers de eventos (#5) e o
+  consumers de eventos rodam numa, com a inbox). Rollback descarta. Criar, confirmar, os consumers de eventos (#5) e o
   reconciliador (#8) invalidam sem precisar saber do cache.
 - **Redis fora do ar:** a listagem vem do Postgres (testado). Métrica `fiapx.cache.requests{cache, result=hit|miss|error}`.
+
+### Status a partir dos eventos do worker (#5)
+
+A video-api é a dona do status: o worker só emite eventos, e `VideoProcessingEvents` aplica cada um no vídeo.
+
+| Evento | Transição | Grava |
+|---|---|---|
+| `video.processing-started` | `UPLOADED` → `PROCESSING` (ou renova o início de uma nova tentativa) | `processingStartedAt` |
+| `video.processed` | `UPLOADED`/`PROCESSING` → `COMPLETED`, ou `FAILED` por `PROCESSING_TIMEOUT` → `COMPLETED` | `frameCount`, `resultKey`, `resultSizeBytes` |
+| `video.processing-failed` | `UPLOADED`/`PROCESSING` → `FAILED` | `errorCode`, `errorMessage` |
+
+- **Duplicado:** a inbox (id do CloudEvent) barra antes do consumer rodar.
+- **Fora de ordem:** a máquina de estados só aceita transições para frente. Um `processing-started` atrasado, uma falha
+  de tentativa antiga depois do `COMPLETED` ou o próprio `processing-failed` do reconciliador voltando pela fila são
+  registrados no log e não mudam nada.
+- **Concorrência:** a linha do vídeo é lida com `FOR UPDATE` na transação da inbox, então dois eventos do mesmo vídeo
+  (ou o reconciliador, que usa `SKIP LOCKED`) não se atropelam.
+- **Validação:** o `resultKey` precisa estar em `results/{userId}/{videoId}/`, porque é ele que o download assina. Fora
+  disso, o consumer lança, a mensagem é retentada e vai para a DLQ. Vídeo inexistente ou de outro usuário: log e ack.
+- O cache da listagem é invalidado depois do commit pelo interceptor, como nas outras escritas.
+
+### Reconciliação (#8)
+
+Rede de segurança do fluxo 3.7: nenhum vídeo aceito fica aberto para sempre. Um `BackgroundService` roda no start e depois
+a cada 5 min:
+
+| Situação | Prazo (ADR-0007) | Resultado |
+|---|---|---|
+| `PENDING_UPLOAD` | 1 h desde a criação | `EXPIRED` (sem evento: o upload nunca foi confirmado) |
+| `UPLOADED` (na fila) | 6 h desde a confirmação | `FAILED` (`PROCESSING_TIMEOUT`) + `video.processing-failed` na outbox |
+| `PROCESSING` | 45 min desde o **último** `video.processing-started` | idem |
+
+- **Prazos do ADR, não os 30 min da issue.** O `PROCESSING` precisa durar mais que o `x-consumer-timeout` de 40 min da fila
+  do worker, senão o reconciliador desiste de um vídeo que ainda está no prazo. E 6 h de fila num pico não é falha. A
+  configuração recusa subir se os prazos não respeitarem essa ordem.
+- **Várias réplicas:** cada lote trava suas linhas com `FOR UPDATE SKIP LOCKED`; duas réplicas nunca fecham o mesmo vídeo
+  (testado com 4 em paralelo), e um vídeo que um consumer está atualizando fica para a próxima rodada.
+- **Status e evento na mesma transação** (outbox). Se o `video.processed` chegar depois do timeout, o vídeo ainda vira
+  `COMPLETED` (máquina de estados do #2). O cache da listagem é invalidado pelo interceptor, como nas outras escritas.
+- **Limpeza:** linhas da outbox **publicadas** e da inbox com mais de 7 dias são apagadas. Um evento pendente nunca é
+  apagado, por mais velho que seja.
+- **Métricas:** `fiapx.reconciler.videos{status=EXPIRED|FAILED}` e `fiapx.reconciler.messages_deleted{table}`.
 
 ## Desenvolvimento
 

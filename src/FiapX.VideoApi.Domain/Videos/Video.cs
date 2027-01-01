@@ -119,11 +119,15 @@ public sealed class Video
     }
 
     /// <summary>UPLOADED | PROCESSING | FAILED (timeout only) → COMPLETED, on <c>video.processed</c>. Clears the error.</summary>
-    public bool Complete(int frameCount, string resultKey, long resultSizeBytes, DateTimeOffset now)
+    /// <param name="resultSizeBytes">Size of the zip; optional in the contract (<c>result.sizeBytes</c>).</param>
+    public bool Complete(int frameCount, string resultKey, long? resultSizeBytes, DateTimeOffset now)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(frameCount);
         ArgumentException.ThrowIfNullOrWhiteSpace(resultKey);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(resultSizeBytes);
+        if (resultSizeBytes is <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(resultSizeBytes), resultSizeBytes, "Result size must be positive.");
+        }
 
         if (!IsAwaitingResult && !HasTimedOut)
         {
